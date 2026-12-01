@@ -90,8 +90,13 @@ ApplicationWindow {
         cellWidth: Math.max(1, Math.floor((width
                        - (AppSettings.columns - 1) * AppSettings.gridHorizontalSpacing)
                        / Math.max(1, AppSettings.columns)))
-        cellHeight: Math.max(1, AppSettings.thumbnailHeight
-                            + AppSettings.gridVerticalSpacing)
+        // Keep the frame's aspect ratio when the window narrows. Otherwise a
+        // phone cell becomes tall and narrow and crops landscape GIFs too much.
+        cellHeight: Math.max(1,
+            Math.round(Math.min(cellWidth, AppSettings.thumbnailWidth)
+                       * AppSettings.thumbnailHeight
+                       / Math.max(1, AppSettings.thumbnailWidth))
+            + AppSettings.gridVerticalSpacing)
         cacheBuffer: Math.max(1, cellHeight * 2)
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { }

@@ -15,6 +15,17 @@ Item {
     property real cellWidth: thumbWidth
     property real cellHeight: thumbHeight
 
+    // Keep the frame's aspect ratio when the cell is narrower than the
+    // configured thumbnail. The grid uses the same calculation for cellHeight.
+    readonly property real frameWidth: Math.min(root.thumbWidth, root.width)
+    readonly property real frameHeight: Math.min(root.thumbHeight,
+                                                 Math.round(root.frameWidth
+                                                            * root.thumbHeight
+                                                            / Math.max(1, root.thumbWidth)))
+    readonly property bool hasVisibleImage: (root.thumbnailReady && !root.mutating)
+                                             || (root.animatedPreviewEnabled
+                                                 && animation.status === AnimatedImage.Ready)
+
     readonly property bool onScreen: visible
                                       && (y + height > viewTop)
                                       && (y < viewBottom)
@@ -48,10 +59,13 @@ Item {
 
     Rectangle {
         id: frame
-        width: Math.min(root.thumbWidth, root.width)
-        height: Math.min(root.thumbHeight, root.height)
+        width: root.frameWidth
+        height: root.frameHeight
         anchors.centerIn: parent
-        color: "#999999"
+        // Gray is only a placeholder while nothing is loaded. Once a thumbnail
+        // or animation is visible, remove the gray block so transparent GIF
+        // pixels show the window background.
+        color: root.hasVisibleImage ? "transparent" : "#999999"
         border.color: "#444444"
         border.width: 1
 
@@ -61,7 +75,10 @@ Item {
             source: (root.thumbnailReady && !root.mutating)
                     ? root.thumbnailUrl
                     : ""
-            fillMode: Image.PreserveAspectFit
+            // Fill the tile; non-matching aspect ratios are center-cropped
+            // instead of leaving a letterboxed background.
+            fillMode: Image.PreserveAspectCrop
+            clip: true
             asynchronous: true
             cache: true
             // Hide the static thumbnail once the animation is showing frames;
@@ -87,7 +104,8 @@ Item {
             playing: root.animatedPreviewEnabled && root.onScreen
                      && !root.mutating
             paused: root.scrolling
-            fillMode: AnimatedImage.PreserveAspectFit
+            fillMode: AnimatedImage.PreserveAspectCrop
+            clip: true
             asynchronous: true
             cache: false
             sourceSize: Qt.size(Math.max(1, width), Math.max(1, height))
