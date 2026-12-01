@@ -10,6 +10,7 @@
 #include <QSize>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <memory>
 
@@ -39,6 +40,7 @@ public:
     QString loadFolderUrl(const QUrl &url);
     QString loadDefaultFolder();
     void setFilterQuery(const QString &query);
+    QVariantMap neighborGif(const QUrl &url, int delta) const;
     void requestThumbnail(const QUrl &url);
     void applySettings();
     void reloadCurrentFolder();

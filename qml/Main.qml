@@ -266,6 +266,14 @@ ApplicationWindow {
         viewerWindow.hide()
     }
 
+    function navigateViewer(delta) {
+        const gif = GifController.neighborGif(root.viewerUrl, delta)
+        if (!gif.fileUrl || gif.fileUrl.toString().length === 0)
+            return
+        root.viewerUrl = gif.fileUrl
+        root.viewerFileName = gif.fileName
+    }
+
     function requestDelete(url, name) {
         root.pendingDeleteUrl = url
         root.pendingDeleteFileName = name
@@ -336,6 +344,7 @@ ApplicationWindow {
         fileName: root.viewerFileName
 
         onCloseRequested: root.closeViewer()
+        onNavigateRequested: function(delta) { root.navigateViewer(delta) }
         onDeleteRequested: root.requestDelete(root.viewerUrl, root.viewerFileName)
         onRenameRequested: root.requestRename(root.viewerUrl, root.viewerFileName)
     }

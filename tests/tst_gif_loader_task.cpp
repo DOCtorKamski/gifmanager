@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -158,7 +159,7 @@ void TestGifLoaderTask::explicitFileListSkipsScan()
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     const QStringList files = writeGifs(folder, 2);
-    QVERIFY(!files.isEmpty());
+    QVERIFY(files.size() == 2);
 
     GifLoaderTask task(GifLoadRequest::fromFiles(itemsFor(files), QSize(8, 8),
                                                  desktopStorage()));
@@ -172,7 +173,15 @@ void TestGifLoaderTask::explicitFileListSkipsScan()
 
     QCOMPARE(discovered.count(), 0);
     QCOMPARE(loaded.count(), 2);
-    QCOMPARE(loaded.last().at(0).toUrl(), QUrl::fromLocalFile(files.last()));
+
+    // Thumbnails are produced in parallel, so the two gifLoaded signals may
+    // arrive in either order. The test only needs both files to be loaded.
+    QSet<QUrl> loaded_urls;
+    for (const QList<QVariant> &args : loaded)
+        loaded_urls.insert(args.at(0).toUrl());
+    QCOMPARE(loaded_urls.size(), 2);
+    QVERIFY(loaded_urls.contains(QUrl::fromLocalFile(files.at(0))));
+    QVERIFY(loaded_urls.contains(QUrl::fromLocalFile(files.at(1))));
 }
 
 void TestGifLoaderTask::cancelDoesNotEmitFinished()
