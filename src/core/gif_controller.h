@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVariantMap>
 
 #include <memory>
 
@@ -41,6 +42,7 @@ public:
     Q_INVOKABLE QString loadFolderUrl(const QUrl &url);
     Q_INVOKABLE QString loadDefaultFolder();
     Q_INVOKABLE void setFilterQuery(const QString &query);
+    Q_INVOKABLE QVariantMap neighborGif(const QUrl &url, int delta) const;
     Q_INVOKABLE void requestThumbnail(const QUrl &url);
     Q_INVOKABLE QString deleteFile(const QUrl &url);
     Q_INVOKABLE QString renameFile(const QUrl &url, const QString &new_base_name);

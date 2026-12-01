@@ -111,6 +111,40 @@ void GifLibrary::setFilterQuery(const QString &query)
     proxy_model->setFilterFixedString(query.trimmed());
 }
 
+QVariantMap GifLibrary::neighborGif(const QUrl &url, int delta) const
+{
+    if (!proxy_model || url.isEmpty() || delta == 0)
+        return {};
+
+    const int count = proxy_model->rowCount();
+    if (count <= 1)
+        return {};
+
+    int current = -1;
+    for (int row = 0; row < count; ++row) {
+        const QModelIndex index = proxy_model->index(row, 0);
+        if (index.data(GifModel::FileUrlRole).toUrl() == url) {
+            current = row;
+            break;
+        }
+    }
+    if (current < 0)
+        return {};
+
+    // The viewer stops at the ends instead of wrapping around.
+    const int target = current + delta;
+    if (target < 0 || target >= count)
+        return {};
+
+    const QModelIndex index = proxy_model->index(target, 0);
+    QVariantMap result;
+    result.insert(QStringLiteral("fileUrl"),
+                  index.data(GifModel::FileUrlRole));
+    result.insert(QStringLiteral("fileName"),
+                  index.data(GifModel::FileNameRole));
+    return result;
+}
+
 void GifLibrary::requestThumbnail(const QUrl &url)
 {
     if (thumbnail_service && gif_model->contains(url))

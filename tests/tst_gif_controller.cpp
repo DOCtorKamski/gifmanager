@@ -134,6 +134,7 @@ private slots:
     void loadsFolderAndReportsProgress();
     void loadFolderReturnsErrorForMissingPath();
     void listingFailureEmitsLoadFailed();
+    void navigatesToNeighborGifs();
     void deleteFileRemovesRowAndReloads();
     void deleteMissingFileReturnsError();
     void renameFilePreservesExtensionAndReloads();
@@ -216,6 +217,53 @@ void TestGifController::listingFailureEmitsLoadFailed()
     QCOMPARE(failed.first().at(0).toString(),
              QStringLiteral("Folder cannot be read."));
     QCOMPARE(controller.proxyModel()->rowCount(), 0);
+}
+
+void TestGifController::navigatesToNeighborGifs()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QStringList files = writeGifs(folder, 3);
+    QVERIFY(files.size() == 3);
+
+    ThumbnailProvider provider;
+    GifController controller(&provider);
+
+    const QString load_error =
+        controller.loadFolder(QUrl::fromLocalFile(folder.path()));
+    QVERIFY2(load_error.isEmpty(), qPrintable(load_error));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.isLoading(), 10000);
+    QCOMPARE(controller.proxyModel()->rowCount(), 3);
+
+    const QUrl first = QUrl::fromLocalFile(files.at(0));
+    const QUrl second = QUrl::fromLocalFile(files.at(1));
+    const QUrl third = QUrl::fromLocalFile(files.at(2));
+
+    const QVariantMap next = controller.neighborGif(first, 1);
+    QCOMPARE(next.value(QStringLiteral("fileUrl")).toUrl(), second);
+    QCOMPARE(next.value(QStringLiteral("fileName")).toString(),
+             QStringLiteral("gif_001.gif"));
+
+    const QVariantMap previous = controller.neighborGif(second, -1);
+    QCOMPARE(previous.value(QStringLiteral("fileUrl")).toUrl(), first);
+    QCOMPARE(previous.value(QStringLiteral("fileName")).toString(),
+             QStringLiteral("gif_000.gif"));
+
+    // The viewer stops at the first and last GIF instead of wrapping.
+    QVERIFY(controller.neighborGif(first, -1).isEmpty());
+    QVERIFY(controller.neighborGif(third, 1).isEmpty());
+    QVERIFY(controller.neighborGif(first, 0).isEmpty());
+    QVERIFY(controller
+                .neighborGif(QUrl::fromLocalFile(
+                                 folder.filePath(QStringLiteral("missing.gif"))),
+                             1)
+                .isEmpty());
+
+    // Navigation follows the filtered proxy model, not the source model.
+    controller.setFilterQuery(QStringLiteral("gif_001"));
+    QCOMPARE(controller.proxyModel()->rowCount(), 1);
+    QVERIFY(controller.neighborGif(second, 1).isEmpty());
+    QVERIFY(controller.neighborGif(second, -1).isEmpty());
 }
 
 void TestGifController::deleteFileRemovesRowAndReloads()

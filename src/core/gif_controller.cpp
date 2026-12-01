@@ -90,6 +90,11 @@ void GifController::setFilterQuery(const QString &query)
     library->setFilterQuery(query);
 }
 
+QVariantMap GifController::neighborGif(const QUrl &url, int delta) const
+{
+    return library->neighborGif(url, delta);
+}
+
 void GifController::requestThumbnail(const QUrl &url)
 {
     library->requestThumbnail(url);
