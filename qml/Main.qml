@@ -25,6 +25,10 @@ ApplicationWindow {
     // broken folder is not reported as an empty one once the dialog is closed.
     property string loadError: ""
 
+    // Wrap the folder actions onto two rows when the window is too narrow for
+    // the full button labels.
+    readonly property bool compactToolbar: width < 560
+
     Component.onCompleted: {
         if (AppSettings.hasWindowGeometry) {
             const geometry = AppSettings.windowGeometry
@@ -45,25 +49,37 @@ ApplicationWindow {
 
         ToolBar {
             Layout.fillWidth: true
-            RowLayout {
+            GridLayout {
                 anchors.fill: parent
+                columns: root.compactToolbar ? 3 : 4
+                columnSpacing: 8
+                rowSpacing: 8
+
                 Button {
                     text: qsTr("Choose folder with GIFs")
+                    Layout.columnSpan: root.compactToolbar ? 3 : 1
+                    Layout.fillWidth: root.compactToolbar
                     onClicked: folderDialog.open()
                 }
                 Button {
                     text: qsTr("Settings")
+                    Layout.fillWidth: root.compactToolbar
                     onClicked: settingsDialog.open()
                 }
                 Button {
                     text: qsTr("Go to default folder")
+                    Layout.columnSpan: root.compactToolbar ? 2 : 1
+                    Layout.fillWidth: root.compactToolbar
                     onClicked: {
                         const error = GifController.loadDefaultFolder()
                         if (error.length > 0)
                             root.showError(error)
                     }
                 }
-                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.fillWidth: true
+                    visible: !root.compactToolbar
+                }
             }
         }
 
