@@ -113,7 +113,9 @@ ApplicationWindow {
                        * AppSettings.thumbnailHeight
                        / Math.max(1, AppSettings.thumbnailWidth))
             + AppSettings.gridVerticalSpacing)
-        cacheBuffer: Math.max(1, cellHeight * 2)
+        // Keep the delegates for the prefetch range instantiated so their
+        // thumbnails can be decoded before they scroll into view.
+        cacheBuffer: Math.max(1, height + cellHeight)
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { }
 
@@ -147,10 +149,20 @@ ApplicationWindow {
         property bool scrolling: false
         property real viewTop: 0
         property real viewBottom: 0
+        property real prefetchTop: 0
+        property real prefetchBottom: 0
 
         function refreshViewport() {
             viewTop = contentY
             viewBottom = contentY + height
+        }
+
+        // Load thumbnails one full screen above and below the viewport.
+        // Unlike the animation viewport this updates during scrolling, so the
+        // next screen is ready before it becomes visible.
+        function refreshPrefetchViewport() {
+            prefetchTop = Math.max(0, contentY - height)
+            prefetchBottom = contentY + height * 2
         }
 
         Timer {
@@ -165,17 +177,25 @@ ApplicationWindow {
 
         onContentYChanged: {
             scrolling = true
+            refreshPrefetchViewport()
             viewportTimer.restart()
         }
-        onHeightChanged: viewportTimer.restart()
+        onHeightChanged: {
+            refreshPrefetchViewport()
+            viewportTimer.restart()
+        }
+        onCountChanged: refreshPrefetchViewport()
         Component.onCompleted: {
             refreshViewport()
+            refreshPrefetchViewport()
             viewportTimer.restart()
         }
 
         delegate: GifDelegate {
             viewTop: grid.viewTop
             viewBottom: grid.viewBottom
+            prefetchTop: grid.prefetchTop
+            prefetchBottom: grid.prefetchBottom
             scrolling: grid.scrolling
             cellWidth: grid.cellWidth
             cellHeight: grid.cellHeight
