@@ -11,6 +11,8 @@ Item {
     property real thumbHeight: 160
     property real viewTop: 0
     property real viewBottom: 0
+    property real prefetchTop: 0
+    property real prefetchBottom: 0
     property bool scrolling: false
     property real cellWidth: thumbWidth
     property real cellHeight: thumbHeight
@@ -29,6 +31,10 @@ Item {
     readonly property bool onScreen: visible
                                       && (y + height > viewTop)
                                       && (y < viewBottom)
+    // Thumbnail prefetch is independent of animation visibility, so cached
+    // delegates just outside the viewport still request their static image.
+    readonly property bool inPrefetchRange: (y + height > prefetchTop)
+                                            && (y < prefetchBottom)
     readonly property bool mutating: GifController.mutatingUrl.toString()
                                      === root.fileUrl.toString()
     // Decoding and animating GIFs is too expensive on Android, so the grid
@@ -41,7 +47,7 @@ Item {
     signal hoverChanged(bool hovered)
 
     function requestThumbnailIfNeeded() {
-        if (!root.onScreen || root.thumbnailReady || root.mutating)
+        if (!root.inPrefetchRange || root.thumbnailReady || root.mutating)
             return
         if (root.fileUrl.toString() === "")
             return
@@ -50,7 +56,7 @@ Item {
 
     Component.onCompleted: requestThumbnailIfNeeded()
     onFileUrlChanged: requestThumbnailIfNeeded()
-    onOnScreenChanged: requestThumbnailIfNeeded()
+    onInPrefetchRangeChanged: requestThumbnailIfNeeded()
     onThumbnailReadyChanged: requestThumbnailIfNeeded()
     onMutatingChanged: requestThumbnailIfNeeded()
 
