@@ -145,10 +145,18 @@ QVariantMap GifLibrary::neighborGif(const QUrl &url, int delta) const
     return result;
 }
 
-void GifLibrary::requestThumbnail(const QUrl &url)
+void GifLibrary::requestThumbnail(const QUrl &url, bool urgent)
 {
     if (thumbnail_service && gif_model->contains(url))
-        thumbnail_service->request(url);
+        thumbnail_service->request(url, urgent);
+}
+
+void GifLibrary::releaseThumbnail(const QUrl &url)
+{
+    if (thumbnail_service)
+        thumbnail_service->release(url);
+    if (gif_model)
+        gif_model->clearThumbnail(url);
 }
 
 void GifLibrary::startLoading()

@@ -21,6 +21,8 @@ private slots:
     void storeWritesFileAndReturnsUrl();
     void storeKeepsExistingCopy();
     void storeRejectsEmptyData();
+    void commitStoresStreamedCopy();
+    void commitRejectsMissingFile();
     void clearRemovesCachedFiles();
 };
 
@@ -33,8 +35,8 @@ void TestPlaybackCache::initTestCase()
 
 void TestPlaybackCache::init()
 {
-    // The constructor clears the previous session's files.
     PlaybackCache cache;
+    cache.clear();
 }
 
 void TestPlaybackCache::filePathIsStableAndUnique()
@@ -96,6 +98,42 @@ void TestPlaybackCache::storeRejectsEmptyData()
     const QUrl source(QStringLiteral("content://provider/tree/a/document/a%3Aone.gif"));
 
     QVERIFY(cache.store(source, QByteArray()).isEmpty());
+    QVERIFY(cache.cachedUrl(source).isEmpty());
+}
+
+void TestPlaybackCache::commitStoresStreamedCopy()
+{
+    PlaybackCache cache;
+    const QUrl source(QStringLiteral("content://provider/tree/a/document/a%3Aone.gif"));
+    const QString temp = cache.tempPath(source);
+    QVERIFY(!temp.isEmpty());
+    QVERIFY(temp != PlaybackCache::filePath(source));
+
+    const QByteArray data = QByteArray::fromHex("474946383961");
+    {
+        QFile file(temp);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data), data.size());
+    }
+
+    const QUrl stored = cache.commit(source, temp);
+    QVERIFY(!stored.isEmpty());
+    QCOMPARE(stored, cache.cachedUrl(source));
+    QVERIFY(!QFileInfo::exists(temp));
+
+    QFile file(stored.toLocalFile());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), data);
+}
+
+void TestPlaybackCache::commitRejectsMissingFile()
+{
+    PlaybackCache cache;
+    const QUrl source(QStringLiteral("content://provider/tree/a/document/missing.gif"));
+    const QString temp = cache.tempPath(source);
+    QVERIFY(!temp.isEmpty());
+
+    QVERIFY(cache.commit(source, temp).isEmpty());
     QVERIFY(cache.cachedUrl(source).isEmpty());
 }
 

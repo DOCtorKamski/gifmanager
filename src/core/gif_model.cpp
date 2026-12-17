@@ -100,6 +100,29 @@ void GifModel::setThumbnail(const QUrl &url, const QImage &image)
                      {ThumbnailUrlRole, ThumbnailReadyRole});
 }
 
+bool GifModel::clearThumbnail(const QUrl &url)
+{
+    const auto it = url_to_row.constFind(url);
+    if (it == url_to_row.constEnd())
+        return false;
+
+    Item &item = items[it.value()];
+    if (!item.thumbnail_ready && item.image_id.isEmpty())
+        return false;
+
+    const QString old_id = item.image_id;
+    item.image_id.clear();
+    item.thumbnail_ready = false;
+
+    if (!old_id.isEmpty() && thumbnail_provider)
+        thumbnail_provider->removeImage(old_id);
+
+    const QModelIndex model_index = index(it.value(), 0);
+    emit dataChanged(model_index, model_index,
+                     {ThumbnailUrlRole, ThumbnailReadyRole});
+    return true;
+}
+
 bool GifModel::removeFile(const QUrl &url)
 {
     const auto it = url_to_row.constFind(url);

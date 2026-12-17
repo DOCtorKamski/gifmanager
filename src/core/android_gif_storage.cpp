@@ -3,6 +3,7 @@
 
 #include <QDebug>
 #include <QBuffer>
+#include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QJniEnvironment>
@@ -100,16 +101,59 @@ QByteArray readContent(const QUrl &url)
     return byteArrayFrom(result);
 }
 
-QByteArray readThumbnailBytes(const QUrl &url, int max_dimension)
+QImage readThumbnailPixels(const QUrl &url, int max_dimension)
 {
     const QJniObject context = jni::androidContext();
     const QJniObject uri = QJniObject::fromString(url.toString());
     const QJniObject result = QJniObject::callStaticObjectMethod(
         jni::SAF_STORAGE_CLASS, "readThumbnail",
-        "(Landroid/content/Context;Ljava/lang/String;I)[B",
+        "(Landroid/content/Context;Ljava/lang/String;I)[I",
         context.object(), uri.object(), static_cast<jint>(max_dimension));
+    if (!result.isValid())
+        return {};
 
-    return byteArrayFrom(result);
+    QJniEnvironment env;
+    auto array = static_cast<jintArray>(result.object());
+    if (!array)
+        return {};
+
+    const jsize length = env->GetArrayLength(array);
+    if (length < 2)
+        return {};
+
+    jint header[2] = {0, 0};
+    env->GetIntArrayRegion(array, 0, 2, header);
+    const int width = header[0];
+    const int height = header[1];
+    if (width <= 0 || height <= 0
+        || qint64(length) < qint64(2) + qint64(width) * qint64(height)) {
+        return {};
+    }
+
+    // Android's ARGB_8888 int layout (0xAARRGGBB in native byte order) matches
+    // QImage::Format_ARGB32 on every Android ABI.
+    QImage image(width, height, QImage::Format_ARGB32);
+    if (image.isNull())
+        return {};
+
+    env->GetIntArrayRegion(array, 2, width * height,
+                           reinterpret_cast<jint *>(image.bits()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
+    return image;
+}
+
+bool copyDocumentToFile(const QUrl &url, const QString &path)
+{
+    const QJniObject context = jni::androidContext();
+    const QJniObject uri = QJniObject::fromString(url.toString());
+    const QJniObject destination = QJniObject::fromString(path);
+    return QJniObject::callStaticMethod<jboolean>(
+        jni::SAF_STORAGE_CLASS, "copyDocumentToFile",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+        context.object(), uri.object(), destination.object());
 }
 
 QImage readThumbnailFallback(const QUrl &url, const QSize &size)
@@ -134,7 +178,11 @@ QImage readThumbnailFallback(const QUrl &url, const QSize &size)
 
 } // namespace
 
-AndroidGifStorage::AndroidGifStorage() = default;
+AndroidGifStorage::AndroidGifStorage()
+{
+    // Remove the previous session's copies off the GUI thread.
+    playback_cache.clearAsync();
+}
 
 bool AndroidGifStorage::exists(const QUrl &container) const
 {
@@ -148,7 +196,9 @@ bool AndroidGifStorage::exists(const QUrl &container) const
     jni::callStaticBool(jni::SAF_STORAGE_CLASS, "takePersistablePermission",
                         container);
 
-    return jni::callStaticBool(jni::SAF_STORAGE_CLASS, "isReadable", container);
+    // Listing reports unreadable/revoked folders asynchronously, so this only
+    // validates the URI shape instead of enumerating the provider twice.
+    return jni::callStaticBool(jni::SAF_STORAGE_CLASS, "isContainer", container);
 }
 
 GifStorage::Listing AndroidGifStorage::listGifs(const QUrl &container,
@@ -197,15 +247,13 @@ QImage AndroidGifStorage::readThumbnail(const QUrl &url, const QSize &size)
         return {};
 
     // The Java bridge decodes the first frame at a reduced sample size and
-    // returns a small PNG, so loading never transfers or decodes the whole GIF.
+    // returns raw ARGB pixels, so loading never transfers or decodes the whole
+    // GIF and needs no PNG round-trip.
     const int max_dimension = std::max(size.width(), size.height());
-    const QByteArray data = readThumbnailBytes(url, max_dimension);
-    if (!data.isEmpty()) {
-        const QImage image = QImage::fromData(data, "PNG");
-        if (!image.isNull())
-            return image.scaled(size, Qt::KeepAspectRatio,
-                                Qt::SmoothTransformation);
-    }
+    const QImage image = readThumbnailPixels(url, max_dimension);
+    if (!image.isNull())
+        return image.scaled(size, Qt::KeepAspectRatio,
+                            Qt::SmoothTransformation);
 
     // Android's decoder can reject some GIFs that Qt handles; keep a fallback
     // for those, even though it has to read the whole document.
@@ -223,15 +271,19 @@ QUrl AndroidGifStorage::playbackUrl(const QUrl &url)
     if (!cached.isEmpty())
         return cached;
 
-    // The viewer is the only consumer of the playback cache, so the document
-    // is copied on first playback instead of during the grid load. This can
-    // block the caller for a large document, but it avoids copying every GIF
-    // in the folder just to show a thumbnail.
-    const QByteArray data = readContent(url);
-    if (data.isEmpty())
+    // The viewer prepares playback on a worker thread. The document is
+    // streamed straight into a temporary cache file instead of being copied
+    // into a Java byte array and over JNI, keeping memory flat for large GIFs.
+    const QString temp_path = playback_cache.tempPath(url);
+    if (temp_path.isEmpty())
         return url;
 
-    const QUrl stored = playback_cache.store(url, data);
+    if (!copyDocumentToFile(url, temp_path)) {
+        QFile::remove(temp_path);
+        return url;
+    }
+
+    const QUrl stored = playback_cache.commit(url, temp_path);
     return stored.isEmpty() ? url : stored;
 }
 

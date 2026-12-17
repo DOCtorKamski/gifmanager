@@ -1,12 +1,16 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Window {
     id: root
 
     property url fileUrl
     property string fileName: ""
+    // Local/playable URL prepared by the backend (Android copies the SAF
+    // document into the playback cache on a worker thread).
+    property url playbackSource: ""
 
     signal closeRequested()
     signal deleteRequested()
@@ -23,10 +27,27 @@ Window {
 
     onClosing: root.closeRequested()
 
+    function preparePlayback() {
+        root.playbackSource = ""
+        if (root.fileUrl.toString().length > 0)
+            GifController.preparePlayback(root.fileUrl)
+    }
+
+    onFileUrlChanged: preparePlayback()
+
     onVisibleChanged: {
         if (visible) {
             width = Math.max(400, AppSettings.viewerWidth)
             height = Math.max(400, AppSettings.viewerHeight)
+            preparePlayback()
+        }
+    }
+
+    Connections {
+        target: GifController
+        function onPlaybackReady(url, source) {
+            if (url.toString() === root.fileUrl.toString())
+                root.playbackSource = source
         }
     }
 
@@ -55,15 +76,30 @@ Window {
                 AnimatedImage {
                     id: viewerImage
                     anchors.fill: parent
-                    // playbackUrl() maps content:// URIs to a cached file://
-                    // copy on Android; on desktop it returns the URL unchanged.
-                    source: GifController.playbackUrl(root.fileUrl)
+                    // Prepared asynchronously by GifController: content://
+                    // documents become cached file:// copies on Android, while
+                    // desktop returns the source URL unchanged.
+                    source: root.playbackSource
                     playing: true
                     paused: !root.visible
                     fillMode: AnimatedImage.PreserveAspectFit
                     asynchronous: true
-                    cache: true
+                    // Bound decoding memory to the display size and avoid
+                    // keeping every frame of a large GIF in the QML cache.
+                    cache: false
+                    sourceSize: Qt.size(
+                        Math.max(1, Math.round(root.width * Screen.devicePixelRatio)),
+                        Math.max(1, Math.round(root.height * Screen.devicePixelRatio)))
                     visible: status === AnimatedImage.Ready
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    text: qsTr("Loading GIF...")
+                    color: "#dddddd"
+                    visible: root.fileUrl.toString().length > 0
+                             && viewerImage.status !== AnimatedImage.Ready
+                             && viewerImage.status !== AnimatedImage.Error
                 }
 
                 Label {

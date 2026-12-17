@@ -41,7 +41,8 @@ public:
     QString loadDefaultFolder();
     void setFilterQuery(const QString &query);
     QVariantMap neighborGif(const QUrl &url, int delta) const;
-    void requestThumbnail(const QUrl &url);
+    void requestThumbnail(const QUrl &url, bool urgent = false);
+    void releaseThumbnail(const QUrl &url);
     void applySettings();
     void reloadCurrentFolder();
     void stopLoading();

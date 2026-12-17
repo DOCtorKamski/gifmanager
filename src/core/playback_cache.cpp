@@ -2,13 +2,20 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QThread>
+#include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
 
-PlaybackCache::PlaybackCache()
+PlaybackCache::PlaybackCache() = default;
+
+PlaybackCache::~PlaybackCache()
 {
-    clear();
+    if (startup_cleanup.isValid())
+        startup_cleanup.waitForFinished();
 }
 
 QString PlaybackCache::directory()
@@ -25,7 +32,13 @@ QString PlaybackCache::filePath(const QUrl &source)
     return directory() + QLatin1Char('/') + hex + QLatin1String(".gif");
 }
 
-QUrl PlaybackCache::cachedUrl(const QUrl &source) const
+void PlaybackCache::ensureCleaned() const
+{
+    if (startup_cleanup.isValid() && !startup_cleanup.isFinished())
+        startup_cleanup.waitForFinished();
+}
+
+QUrl PlaybackCache::cachedUrlUnlocked(const QUrl &source) const
 {
     const QString path = filePath(source);
     if (!QFileInfo::exists(path))
@@ -33,9 +46,18 @@ QUrl PlaybackCache::cachedUrl(const QUrl &source) const
     return QUrl::fromLocalFile(path);
 }
 
+QUrl PlaybackCache::cachedUrl(const QUrl &source) const
+{
+    ensureCleaned();
+    QMutexLocker locker(&mutex);
+    return cachedUrlUnlocked(source);
+}
+
 QUrl PlaybackCache::store(const QUrl &source, const QByteArray &data)
 {
-    const QUrl cached = cachedUrl(source);
+    ensureCleaned();
+    QMutexLocker locker(&mutex);
+    const QUrl cached = cachedUrlUnlocked(source);
     if (!cached.isEmpty())
         return cached;
 
@@ -51,7 +73,59 @@ QUrl PlaybackCache::store(const QUrl &source, const QByteArray &data)
     return QUrl::fromLocalFile(path);
 }
 
+void PlaybackCache::clearAsync()
+{
+    if (startup_cleanup.isValid())
+        return;
+
+    startup_cleanup = QtConcurrent::run([] {
+        QThread::currentThread()->setPriority(QThread::LowPriority);
+        QDir(directory()).removeRecursively();
+    });
+}
+
+QString PlaybackCache::tempPath(const QUrl &source) const
+{
+    ensureCleaned();
+    QMutexLocker locker(&mutex);
+    if (!QDir().mkpath(directory()))
+        return {};
+
+    const QString path = filePath(source);
+    return path.left(path.size() - 4) + QStringLiteral(".tmp-")
+           + QUuid::createUuid().toString(QUuid::WithoutBraces)
+           + QStringLiteral(".gif");
+}
+
+QUrl PlaybackCache::commit(const QUrl &source, const QString &temp_path)
+{
+    ensureCleaned();
+    QMutexLocker locker(&mutex);
+
+    const QUrl existing = cachedUrlUnlocked(source);
+    if (!existing.isEmpty()) {
+        QFile::remove(temp_path);
+        return existing;
+    }
+
+    const QFileInfo info(temp_path);
+    if (!info.isFile() || info.size() <= 0 || !QDir().mkpath(directory())) {
+        QFile::remove(temp_path);
+        return {};
+    }
+
+    const QString path = filePath(source);
+    QFile::remove(path);
+    if (!QFile::rename(temp_path, path)) {
+        QFile::remove(temp_path);
+        return {};
+    }
+    return QUrl::fromLocalFile(path);
+}
+
 void PlaybackCache::clear() const
 {
+    ensureCleaned();
+    QMutexLocker locker(&mutex);
     QDir(directory()).removeRecursively();
 }
