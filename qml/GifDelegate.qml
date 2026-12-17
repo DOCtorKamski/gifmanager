@@ -51,12 +51,17 @@ Item {
             return
         if (root.fileUrl.toString() === "")
             return
-        GifController.requestThumbnail(root.fileUrl)
+        // On-screen cells jump ahead of the next screen's prefetch jobs.
+        GifController.requestThumbnail(root.fileUrl, root.onScreen)
     }
 
     Component.onCompleted: requestThumbnailIfNeeded()
+    // Release the decoded image and any pending decode when the grid drops this
+    // delegate; scrolling back re-requests it from the persistent cache.
+    Component.onDestruction: GifController.releaseThumbnail(root.fileUrl)
     onFileUrlChanged: requestThumbnailIfNeeded()
     onInPrefetchRangeChanged: requestThumbnailIfNeeded()
+    onOnScreenChanged: requestThumbnailIfNeeded()
     onThumbnailReadyChanged: requestThumbnailIfNeeded()
     onMutatingChanged: requestThumbnailIfNeeded()
 
@@ -86,7 +91,9 @@ Item {
             fillMode: Image.PreserveAspectCrop
             clip: true
             asynchronous: true
-            cache: true
+            // The provider already owns the decoded QImage; caching the pixmap
+            // here would keep a second copy alive on memory-constrained phones.
+            cache: false
             // Hide the static thumbnail once the animation is showing frames;
             // otherwise its first frame shows through transparent pixels.
             visible: root.thumbnailReady && !root.mutating

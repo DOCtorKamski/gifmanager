@@ -23,6 +23,7 @@ private slots:
     void thumbnailIdChangesAcrossResets();
     void removeFileShrinksModel();
     void removeUnknownFileReturnsFalse();
+    void clearThumbnailHidesAndReleasesImage();
     void resetFilesClearsProvider();
 
 private:
@@ -187,6 +188,28 @@ void TestGifModel::removeUnknownFileReturnsFalse()
 
     QVERIFY(!model.removeFile(QUrl::fromLocalFile(QStringLiteral("/gifs/missing.gif"))));
     QCOMPARE(model.rowCount(), 1);
+}
+
+void TestGifModel::clearThumbnailHidesAndReleasesImage()
+{
+    const QString path = QStringLiteral("/gifs/a.gif");
+    const QUrl url = QUrl::fromLocalFile(path);
+    model.resetFiles({makeItem(path)});
+    model.setThumbnail(url, solidImage(2, 2, Qt::green));
+
+    const QString old_id = imageIdFromUrl(
+        model.data(model.index(0), GifModel::ThumbnailUrlRole).toUrl());
+    QVERIFY(!old_id.isEmpty());
+
+    QVERIFY(model.clearThumbnail(url));
+    QVERIFY(!model.data(model.index(0), GifModel::ThumbnailReadyRole).toBool());
+    QVERIFY(provider.requestImage(old_id, nullptr, QSize()).isNull());
+
+    // A later publish must still work after the release.
+    model.setThumbnail(url, solidImage(2, 2, Qt::red));
+    QVERIFY(model.data(model.index(0), GifModel::ThumbnailReadyRole).toBool());
+
+    QVERIFY(!model.clearThumbnail(QUrl::fromLocalFile(QStringLiteral("/gifs/missing.gif"))));
 }
 
 void TestGifModel::resetFilesClearsProvider()

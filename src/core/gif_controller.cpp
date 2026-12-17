@@ -4,6 +4,10 @@
 #include "gif_storage.h"
 #include "gif_storage_factory.h"
 
+#include <QFutureWatcher>
+#include <QThread>
+#include <QtConcurrent/QtConcurrentRun>
+
 #include <utility>
 
 GifController::GifController(ThumbnailProvider *provider, QObject *parent)
@@ -18,6 +22,10 @@ GifController::GifController(ThumbnailProvider *provider,
     , storage(std::move(storage_))
     , library(new GifLibrary(provider, storage, this))
 {
+    // One copy at a time: opening several large GIFs in a row should not make
+    // the SAF reads and cache writes compete with each other.
+    playback_pool.setMaxThreadCount(1);
+
     connect(library, &GifLibrary::loadingChanged,
             this, &GifController::loadingChanged);
     connect(library, &GifLibrary::progressChanged,
@@ -95,9 +103,14 @@ QVariantMap GifController::neighborGif(const QUrl &url, int delta) const
     return library->neighborGif(url, delta);
 }
 
-void GifController::requestThumbnail(const QUrl &url)
+void GifController::requestThumbnail(const QUrl &url, bool urgent)
 {
-    library->requestThumbnail(url);
+    library->requestThumbnail(url, urgent);
+}
+
+void GifController::releaseThumbnail(const QUrl &url)
+{
+    library->releaseThumbnail(url);
 }
 
 QString GifController::deleteFile(const QUrl &url)
@@ -136,6 +149,31 @@ QString GifController::renameFile(const QUrl &url, const QString &new_base_name)
 QUrl GifController::playbackUrl(const QUrl &fileUrl) const
 {
     return storage ? storage->playbackUrl(fileUrl) : fileUrl;
+}
+
+void GifController::preparePlayback(const QUrl &url)
+{
+    if (!storage || url.isEmpty() || playback_pending.contains(url))
+        return;
+
+    playback_pending.insert(url);
+
+    auto *watcher = new QFutureWatcher<QUrl>(this);
+    connect(watcher, &QFutureWatcher<QUrl>::finished, this,
+            [this, watcher, url] {
+        const QUrl source = watcher->result();
+        watcher->deleteLater();
+        playback_pending.remove(url);
+        emit playbackReady(url, source);
+    });
+
+    const std::shared_ptr<GifStorage> storage_copy = storage;
+    watcher->setFuture(QtConcurrent::run(&playback_pool, [storage_copy, url] {
+#ifdef Q_OS_ANDROID
+        QThread::currentThread()->setPriority(QThread::LowPriority);
+#endif
+        return storage_copy->playbackUrl(url);
+    }));
 }
 
 void GifController::beginFileMutation(const QUrl &url)

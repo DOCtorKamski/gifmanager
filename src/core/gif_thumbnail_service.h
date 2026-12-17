@@ -3,38 +3,56 @@
 
 #include "gif_storage.h"
 
+#include <QHash>
 #include <QImage>
 #include <QObject>
-#include <QSet>
 #include <QSize>
 #include <QThreadPool>
 #include <QUrl>
 
+#include <atomic>
 #include <memory>
+
+// Tracks one thumbnail request. The phase is changed from the GUI thread while
+// the pool thread runs the job, so cancellation and urgency upgrades never
+// result in a duplicate decode.
+struct ThumbnailRequestState
+{
+    enum Phase { Queued, Running, Cancelled };
+
+    std::atomic<int> phase{Queued};
+    std::atomic_bool urgent{false};
+};
 
 // Loads grid thumbnails on demand. The grid requests only the cells that are
 // currently visible, so opening a large folder no longer decodes every GIF
-// before the view becomes usable.
+// before the view becomes usable. Requests are deduplicated, visible cells can
+// jump ahead of prefetched ones, and released cells drop their pending work.
 class GifThumbnailService : public QObject
 {
     Q_OBJECT
 public:
     explicit GifThumbnailService(std::shared_ptr<GifStorage> storage,
                                  QObject *parent = nullptr);
+    ~GifThumbnailService() override;
 
     void setThumbnailSize(const QSize &size);
-    void request(const QUrl &url);
+    void request(const QUrl &url, bool urgent = false);
+    void release(const QUrl &url);
     void clear();
 
 signals:
     void thumbnailReady(const QUrl &url, const QImage &image);
 
 private:
-    void startRequest(const QUrl &url, quint64 generation);
+    void startRequest(const QUrl &url, quint64 generation, bool urgent);
+    void finishRequest(const QUrl &url, quint64 generation,
+                       const std::shared_ptr<ThumbnailRequestState> &state,
+                       const QImage &image);
 
     std::shared_ptr<GifStorage> storage;
     QSize thumbnail_size;
-    QSet<QUrl> pending;
+    QHash<QUrl, std::shared_ptr<ThumbnailRequestState>> pending;
     quint64 generation = 0;
     QThreadPool pool;
 };

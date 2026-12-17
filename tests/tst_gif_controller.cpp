@@ -144,6 +144,7 @@ private slots:
     void mutationsAreDelegatedToStorage();
     void storageErrorsAreReturned();
     void playbackUrlIsDelegatedToStorage();
+    void preparePlaybackEmitsReady();
 
 private:
     QTemporaryDir settings_dir;
@@ -501,6 +502,28 @@ void TestGifController::playbackUrlIsDelegatedToStorage()
 
     QCOMPARE(storage->playback_calls.load(), 1);
     QCOMPARE(result, cached);
+}
+
+void TestGifController::preparePlaybackEmitsReady()
+{
+    const QUrl file(QStringLiteral("content://test/tree/document/1"));
+
+    auto storage = std::make_shared<FakeGifStorage>();
+    const QUrl cached(QStringLiteral("file:///data/cache/playback/x.gif"));
+    storage->playback_url = cached;
+
+    ThumbnailProvider provider;
+    GifController controller(&provider, storage);
+
+    QSignalSpy ready(&controller, &GifController::playbackReady);
+    controller.preparePlayback(file);
+    // A duplicate request while the first one is still pending is coalesced.
+    controller.preparePlayback(file);
+
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
+    QCOMPARE(ready.first().at(0).toUrl(), file);
+    QCOMPARE(ready.first().at(1).toUrl(), cached);
+    QCOMPARE(storage->playback_calls.load(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestGifController)

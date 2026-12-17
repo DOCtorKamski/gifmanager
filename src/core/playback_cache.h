@@ -2,6 +2,8 @@
 #define PLAYBACK_CACHE_H
 
 #include <QByteArray>
+#include <QFuture>
+#include <QMutex>
 #include <QString>
 #include <QUrl>
 
@@ -16,9 +18,8 @@
 class PlaybackCache
 {
 public:
-    // Clears leftovers from the previous session: deleted or renamed documents
-    // must not keep serving stale content.
     PlaybackCache();
+    ~PlaybackCache();
 
     // Local file URL for source, or an empty URL when nothing is cached yet.
     QUrl cachedUrl(const QUrl &source) const;
@@ -28,11 +29,28 @@ public:
     // the existing copy.
     QUrl store(const QUrl &source, const QByteArray &data);
 
-    // Removes every cached file. Called from the constructor.
+    // Starts deleting leftovers from the previous session on a worker thread.
+    // Accessors wait for that cleanup before touching the directory, so the UI
+    // thread never stalls at startup while a large old session is removed.
+    void clearAsync();
+
+    // Unique temporary path in the cache directory for streaming a document
+    // copy, followed by commit() once the copy succeeded.
+    QString tempPath(const QUrl &source) const;
+    QUrl commit(const QUrl &source, const QString &temp_path);
+
+    // Removes every cached file.
     void clear() const;
 
     static QString directory();
     static QString filePath(const QUrl &source);
+
+private:
+    QUrl cachedUrlUnlocked(const QUrl &source) const;
+    void ensureCleaned() const;
+
+    mutable QMutex mutex;
+    mutable QFuture<void> startup_cleanup;
 };
 
 #endif // PLAYBACK_CACHE_H

@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QUrl>
 
+#include <atomic>
 #include <memory>
 
 namespace {
@@ -42,6 +43,18 @@ public:
     }
 };
 
+class CountingStorage : public SlowStorage
+{
+public:
+    std::atomic_int calls{0};
+
+    QImage readThumbnail(const QUrl &url, const QSize &size) override
+    {
+        calls.fetch_add(1);
+        return SlowStorage::readThumbnail(url, size);
+    }
+};
+
 class NullStorage : public DesktopGifStorage
 {
 public:
@@ -58,6 +71,8 @@ private slots:
     void loadsRequestedThumbnail();
     void deduplicatesPendingRequests();
     void clearDropsInFlightResults();
+    void releaseDropsPendingResultAndAllowsRetry();
+    void urgentUpgradeDoesNotDecodeTwice();
     void missingThumbnailBecomesPlaceholder();
 };
 
@@ -124,6 +139,52 @@ void TestGifThumbnailService::clearDropsInFlightResults()
 
     QTest::qWait(200);
     QCOMPARE(spy.count(), 0);
+}
+
+void TestGifThumbnailService::releaseDropsPendingResultAndAllowsRetry()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("a.gif"));
+    QVERIFY(writeFile(path, tinyGif()));
+
+    auto storage = std::make_shared<SlowStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(8, 8));
+
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+    const QUrl url = QUrl::fromLocalFile(path);
+    service.request(url);
+    service.release(url);
+
+    QTest::qWait(120);
+    QCOMPARE(spy.count(), 0);
+
+    // Releasing only cancels the in-flight request; a later request loads.
+    service.request(url, true);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+}
+
+void TestGifThumbnailService::urgentUpgradeDoesNotDecodeTwice()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("a.gif"));
+    QVERIFY(writeFile(path, tinyGif()));
+
+    auto storage = std::make_shared<CountingStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(8, 8));
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+
+    const QUrl url = QUrl::fromLocalFile(path);
+    service.request(url, false);
+    service.request(url, true);
+
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QTest::qWait(120);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(storage->calls.load(), 1);
 }
 
 void TestGifThumbnailService::missingThumbnailBecomesPlaceholder()

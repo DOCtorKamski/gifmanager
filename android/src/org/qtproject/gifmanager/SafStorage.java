@@ -10,10 +10,9 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -119,13 +118,8 @@ public final class SafStorage {
             return null;
         }
 
-        Collections.sort(entries, new Comparator<String[]>() {
-            @Override
-            public int compare(String[] lhs, String[] rhs) {
-                return lhs[1].compareTo(rhs[1]);
-            }
-        });
-
+        // The C++ backend sorts once for both platforms, so the cursor order can
+        // be forwarded as-is.
         final String[] result = new String[entries.size() * 2];
         for (int i = 0; i < entries.size(); ++i) {
             result[i * 2] = entries.get(i)[0];
@@ -134,21 +128,15 @@ public final class SafStorage {
         return result;
     }
 
-    public static boolean isReadable(Context context, String treeUri) {
-        final ContentResolver resolver = context.getContentResolver();
+    /**
+     * Checks that the URI has the shape of a SAF tree/document container
+     * without querying the provider. Listing reports permission or IO errors
+     * asynchronously; avoiding a second enumeration here halves the provider
+     * work when opening a folder.
+     */
+    public static boolean isContainer(Context context, String treeUri) {
         final Uri tree = parseUri(treeUri);
-        final Uri children = tree != null ? childDocumentsUri(tree) : null;
-        if (children == null) {
-            return false;
-        }
-
-        try (Cursor cursor = resolver.query(children, new String[]{
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID
-        }, null, null, null)) {
-            return cursor != null;
-        } catch (Exception ignored) {
-            return false;
-        }
+        return tree != null && childDocumentsUri(tree) != null;
     }
 
     public static byte[] readFile(Context context, String documentUri) {
@@ -172,12 +160,12 @@ public final class SafStorage {
     }
 
     /**
-     * Decodes the first frame of a GIF at a reduced sample size and returns it
-     * as PNG bytes. The grid only needs a small thumbnail, so copying the whole
-     * document over JNI and decoding the full-size frame would be wasted work.
+     * Decodes the first frame of a GIF at a reduced sample size and returns
+     * ARGB pixels directly: [width, height, pixels...]. Returning raw pixels
+     * avoids the PNG encode/decode round-trip that dominated thumbnail cost.
      */
-    public static byte[] readThumbnail(Context context, String documentUri,
-                                       int maxDimension) {
+    public static int[] readThumbnail(Context context, String documentUri,
+                                      int maxDimension) {
         if (maxDimension <= 0) {
             return null;
         }
@@ -222,15 +210,55 @@ public final class SafStorage {
             return null;
         }
 
-        try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+        try {
+            final int width = bitmap.getWidth();
+            final int height = bitmap.getHeight();
+            if (width <= 0 || height <= 0) {
                 return null;
             }
-            return output.toByteArray();
+            final int[] pixels = new int[2 + width * height];
+            pixels[0] = width;
+            pixels[1] = height;
+            bitmap.getPixels(pixels, 2, width, 0, 0, width, height);
+            return pixels;
         } catch (Exception ignored) {
             return null;
         } finally {
             bitmap.recycle();
+        }
+    }
+
+    /**
+     * Streams a SAF document into a local file without materialising the whole
+     * GIF in a Java byte array or copying it over JNI.
+     */
+    public static boolean copyDocumentToFile(Context context, String documentUri,
+                                             String destinationPath) {
+        if (destinationPath == null || destinationPath.isEmpty()) {
+            return false;
+        }
+
+        final ContentResolver resolver = context.getContentResolver();
+        final Uri uri = parseUri(documentUri);
+        if (uri == null) {
+            return false;
+        }
+
+        try (InputStream input = resolver.openInputStream(uri);
+             FileOutputStream output = new FileOutputStream(destinationPath)) {
+            if (input == null) {
+                return false;
+            }
+
+            final byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+            }
+            output.flush();
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

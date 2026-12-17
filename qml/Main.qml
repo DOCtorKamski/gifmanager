@@ -171,13 +171,16 @@ ApplicationWindow {
             repeat: false
             onTriggered: {
                 grid.refreshViewport()
+                // Refresh prefetch once the scroll settles instead of on every
+                // frame, so a fling does not queue decodes for cells that only
+                // fly past.
+                grid.refreshPrefetchViewport()
                 grid.scrolling = false
             }
         }
 
         onContentYChanged: {
             scrolling = true
-            refreshPrefetchViewport()
             viewportTimer.restart()
         }
         onHeightChanged: {
