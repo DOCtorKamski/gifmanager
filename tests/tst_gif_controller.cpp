@@ -145,6 +145,7 @@ private slots:
     void storageErrorsAreReturned();
     void playbackUrlIsDelegatedToStorage();
     void preparePlaybackEmitsReady();
+    void thumbnailPixelRatioIsClampedAndNotified();
 
 private:
     QTemporaryDir settings_dir;
@@ -516,14 +517,36 @@ void TestGifController::preparePlaybackEmitsReady()
     GifController controller(&provider, storage);
 
     QSignalSpy ready(&controller, &GifController::playbackReady);
-    controller.preparePlayback(file);
+    const int request_id = controller.preparePlayback(file);
+    QVERIFY(request_id > 0);
     // A duplicate request while the first one is still pending is coalesced.
-    controller.preparePlayback(file);
+    QCOMPARE(controller.preparePlayback(file), request_id);
 
     QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
-    QCOMPARE(ready.first().at(0).toUrl(), file);
-    QCOMPARE(ready.first().at(1).toUrl(), cached);
+    QCOMPARE(ready.first().at(0).toInt(), request_id);
+    QCOMPARE(ready.first().at(1).toUrl(), file);
+    QCOMPARE(ready.first().at(2).toUrl(), cached);
     QCOMPARE(storage->playback_calls.load(), 1);
+}
+
+void TestGifController::thumbnailPixelRatioIsClampedAndNotified()
+{
+    ThumbnailProvider provider;
+    GifController controller(&provider);
+
+    QSignalSpy changed(&controller, &GifController::thumbnailPixelRatioChanged);
+    QCOMPARE(controller.thumbnailPixelRatio(), 1.0);
+
+    controller.setThumbnailPixelRatio(1.0);
+    QCOMPARE(changed.count(), 0);
+
+    controller.setThumbnailPixelRatio(2.5);
+    QCOMPARE(controller.thumbnailPixelRatio(), 2.5);
+    QCOMPARE(changed.count(), 1);
+
+    controller.setThumbnailPixelRatio(0.5);
+    QCOMPARE(controller.thumbnailPixelRatio(), 1.0);
+    QCOMPARE(changed.count(), 2);
 }
 
 QTEST_GUILESS_MAIN(TestGifController)

@@ -61,6 +61,20 @@ public:
     QImage readThumbnail(const QUrl &, const QSize &) override { return {}; }
 };
 
+class SizeRecordingStorage : public DesktopGifStorage
+{
+public:
+    QSize last_size;
+
+    QImage readThumbnail(const QUrl &, const QSize &size) override
+    {
+        last_size = size;
+        QImage image(64, 32, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        return image;
+    }
+};
+
 } // namespace
 
 class TestGifThumbnailService : public QObject
@@ -73,6 +87,9 @@ private slots:
     void clearDropsInFlightResults();
     void releaseDropsPendingResultAndAllowsRetry();
     void urgentUpgradeDoesNotDecodeTwice();
+    void reusesCachedThumbnailWithoutStorageRead();
+    void clearDropsCachedThumbnails();
+    void pixelRatioScalesRequestAndCapsSize();
     void missingThumbnailBecomesPlaceholder();
 };
 
@@ -185,6 +202,79 @@ void TestGifThumbnailService::urgentUpgradeDoesNotDecodeTwice()
     QTest::qWait(120);
     QCOMPARE(spy.count(), 1);
     QCOMPARE(storage->calls.load(), 1);
+}
+
+void TestGifThumbnailService::reusesCachedThumbnailWithoutStorageRead()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("a.gif"));
+    QVERIFY(writeFile(path, tinyGif()));
+
+    auto storage = std::make_shared<CountingStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(8, 8));
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+
+    const QUrl url = QUrl::fromLocalFile(path);
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 1);
+
+    // The delegate was destroyed (release) and scrolled back: the decoded
+    // image comes from the in-memory LRU instead of reading the file again.
+    service.release(url);
+    spy.clear();
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 1);
+}
+
+void TestGifThumbnailService::clearDropsCachedThumbnails()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("a.gif"));
+    QVERIFY(writeFile(path, tinyGif()));
+
+    auto storage = std::make_shared<CountingStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(8, 8));
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+
+    const QUrl url = QUrl::fromLocalFile(path);
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+
+    service.clear();
+    spy.clear();
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 2);
+}
+
+void TestGifThumbnailService::pixelRatioScalesRequestAndCapsSize()
+{
+    auto storage = std::make_shared<SizeRecordingStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(100, 50));
+    service.setPixelRatio(2.0);
+    QCOMPARE(service.pixelRatio(), 2.0);
+
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+    const QUrl url(QStringLiteral("file:///thumbnails/a.gif"));
+
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->last_size, QSize(200, 100));
+
+    // A very high ratio still caps the long side at 512 px while preserving
+    // the aspect ratio.
+    spy.clear();
+    service.setPixelRatio(10.0);
+    service.request(url);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->last_size, QSize(512, 256));
 }
 
 void TestGifThumbnailService::missingThumbnailBecomesPlaceholder()

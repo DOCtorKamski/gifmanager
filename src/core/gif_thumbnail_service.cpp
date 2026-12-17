@@ -5,6 +5,7 @@
 #include <QRunnable>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -14,6 +15,14 @@ constexpr int MAX_LAZY_THUMBNAIL_THREADS = 4;
 // Phones already have enough parallel workers for the visible grid; running
 // the full desktop count only adds SAF contention and heat.
 constexpr int MAX_ANDROID_THUMBNAIL_THREADS = 3;
+// Long side of the decoded thumbnail. Sharp enough for a HiDPI grid cell,
+// small enough to keep memory and decode time bounded on phones.
+constexpr int MAX_THUMBNAIL_DIMENSION = 512;
+#ifdef Q_OS_ANDROID
+constexpr qsizetype MAX_THUMBNAIL_CACHE_BYTES = 16 * 1024 * 1024;
+#else
+constexpr qsizetype MAX_THUMBNAIL_CACHE_BYTES = 32 * 1024 * 1024;
+#endif
 
 QImage makeLazyThumbnail(const QImage &image, const QSize &size)
 {
@@ -107,6 +116,29 @@ void GifThumbnailService::setThumbnailSize(const QSize &size)
     clear();
 }
 
+void GifThumbnailService::setPixelRatio(qreal ratio)
+{
+    ratio = std::max<qreal>(1.0, ratio);
+    if (qFuzzyCompare(pixel_ratio, ratio))
+        return;
+
+    pixel_ratio = ratio;
+    clear();
+}
+
+QSize GifThumbnailService::requestSize() const
+{
+    QSize size(std::max(1, qRound(thumbnail_size.width() * pixel_ratio)),
+               std::max(1, qRound(thumbnail_size.height() * pixel_ratio)));
+    const int longest = std::max(size.width(), size.height());
+    if (longest > MAX_THUMBNAIL_DIMENSION) {
+        const qreal factor = qreal(MAX_THUMBNAIL_DIMENSION) / longest;
+        size.setWidth(std::max(1, qRound(size.width() * factor)));
+        size.setHeight(std::max(1, qRound(size.height() * factor)));
+    }
+    return size;
+}
+
 void GifThumbnailService::request(const QUrl &url, bool urgent)
 {
     if (!storage || url.isEmpty() || !thumbnail_size.isValid())
@@ -152,6 +184,56 @@ void GifThumbnailService::clear()
     for (const std::shared_ptr<ThumbnailRequestState> &state : pending)
         state->phase.store(ThumbnailRequestState::Cancelled);
     pending.clear();
+    clearCache();
+}
+
+void GifThumbnailService::clearCache()
+{
+    cache.clear();
+    cache_order.clear();
+    cache_bytes = 0;
+}
+
+bool GifThumbnailService::takeCached(const QUrl &url, QImage *image)
+{
+    const auto it = cache.find(url);
+    if (it == cache.end())
+        return false;
+
+    *image = it.value();
+    cache_order.removeOne(url);
+    cache_order.append(url);
+    return true;
+}
+
+void GifThumbnailService::insertCache(const QUrl &url, const QImage &image)
+{
+    if (image.isNull())
+        return;
+
+    const auto existing = cache.find(url);
+    if (existing != cache.end()) {
+        cache_bytes -= existing.value().sizeInBytes();
+        cache.erase(existing);
+        cache_order.removeOne(url);
+    }
+
+    const qsizetype bytes = image.sizeInBytes();
+    if (bytes > MAX_THUMBNAIL_CACHE_BYTES)
+        return;
+
+    cache.insert(url, image);
+    cache_order.append(url);
+    cache_bytes += bytes;
+
+    while (cache_bytes > MAX_THUMBNAIL_CACHE_BYTES && !cache_order.isEmpty()) {
+        const QUrl oldest = cache_order.takeFirst();
+        const auto old_it = cache.find(oldest);
+        if (old_it == cache.end())
+            continue;
+        cache_bytes -= old_it.value().sizeInBytes();
+        cache.erase(old_it);
+    }
 }
 
 void GifThumbnailService::startRequest(const QUrl &url, quint64 request_generation,
@@ -161,8 +243,21 @@ void GifThumbnailService::startRequest(const QUrl &url, quint64 request_generati
     state->urgent.store(urgent);
     pending.insert(url, state);
 
+    QImage cached;
+    if (takeCached(url, &cached)) {
+        // Keep the asynchronous contract of request(): deliver on the next
+        // event-loop turn so callers are never re-entered from here.
+        QMetaObject::invokeMethod(
+            this,
+            [this, url, request_generation, state, cached] {
+                finishRequest(url, request_generation, state, cached);
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+
     const std::shared_ptr<GifStorage> storage_copy = storage;
-    const QSize size = thumbnail_size;
+    const QSize size = requestSize();
     auto *job = new ThumbnailJob(
         storage_copy, url, size, state,
         [this, url, request_generation, state](const QImage &image) {
@@ -196,5 +291,6 @@ void GifThumbnailService::finishRequest(
     if (state->phase.load() == ThumbnailRequestState::Cancelled)
         return;
 
+    insertCache(url, image);
     emit thumbnailReady(url, image);
 }

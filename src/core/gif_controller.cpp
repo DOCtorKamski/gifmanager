@@ -4,6 +4,7 @@
 #include "gif_storage.h"
 #include "gif_storage_factory.h"
 
+#include <QDebug>
 #include <QFutureWatcher>
 #include <QThread>
 #include <QtConcurrent/QtConcurrentRun>
@@ -76,6 +77,19 @@ bool GifController::hasFolder() const
 QUrl GifController::mutatingUrl() const
 {
     return mutating_url;
+}
+
+qreal GifController::thumbnailPixelRatio() const
+{
+    return library->thumbnailPixelRatio();
+}
+
+void GifController::setThumbnailPixelRatio(qreal ratio)
+{
+    const qreal previous = library->thumbnailPixelRatio();
+    library->setThumbnailPixelRatio(ratio);
+    if (!qFuzzyCompare(previous, library->thumbnailPixelRatio()))
+        emit thumbnailPixelRatioChanged();
 }
 
 QString GifController::loadFolder(const QUrl &url)
@@ -151,20 +165,33 @@ QUrl GifController::playbackUrl(const QUrl &fileUrl) const
     return storage ? storage->playbackUrl(fileUrl) : fileUrl;
 }
 
-void GifController::preparePlayback(const QUrl &url)
+int GifController::preparePlayback(const QUrl &url)
 {
-    if (!storage || url.isEmpty() || playback_pending.contains(url))
-        return;
+    if (!storage || url.isEmpty())
+        return 0;
 
-    playback_pending.insert(url);
+    const auto pending_it = playback_pending.constFind(url);
+    if (pending_it != playback_pending.constEnd())
+        return pending_it.value();
+
+    const int request_id = ++playback_request_serial;
+    playback_pending.insert(url, request_id);
 
     auto *watcher = new QFutureWatcher<QUrl>(this);
     connect(watcher, &QFutureWatcher<QUrl>::finished, this,
-            [this, watcher, url] {
+            [this, watcher, url, request_id] {
         const QUrl source = watcher->result();
         watcher->deleteLater();
-        playback_pending.remove(url);
-        emit playbackReady(url, source);
+
+        const auto it = playback_pending.constFind(url);
+        if (it != playback_pending.constEnd() && it.value() == request_id)
+            playback_pending.erase(it);
+
+        if (source == url && url.scheme() == QLatin1String("content")) {
+            qWarning() << "Could not prepare local playback copy for"
+                       << url.toString();
+        }
+        emit playbackReady(request_id, url, source);
     });
 
     const std::shared_ptr<GifStorage> storage_copy = storage;
@@ -174,6 +201,7 @@ void GifController::preparePlayback(const QUrl &url)
 #endif
         return storage_copy->playbackUrl(url);
     }));
+    return request_id;
 }
 
 void GifController::beginFileMutation(const QUrl &url)

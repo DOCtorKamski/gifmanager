@@ -11,6 +11,7 @@ Window {
     // Local/playable URL prepared by the backend (Android copies the SAF
     // document into the playback cache on a worker thread).
     property url playbackSource: ""
+    property int playbackRequestId: 0
 
     signal closeRequested()
     signal deleteRequested()
@@ -30,7 +31,9 @@ Window {
     function preparePlayback() {
         root.playbackSource = ""
         if (root.fileUrl.toString().length > 0)
-            GifController.preparePlayback(root.fileUrl)
+            root.playbackRequestId = GifController.preparePlayback(root.fileUrl)
+        else
+            root.playbackRequestId = 0
     }
 
     onFileUrlChanged: preparePlayback()
@@ -45,8 +48,8 @@ Window {
 
     Connections {
         target: GifController
-        function onPlaybackReady(url, source) {
-            if (url.toString() === root.fileUrl.toString())
+        function onPlaybackReady(requestId, url, source) {
+            if (requestId === root.playbackRequestId)
                 root.playbackSource = source
         }
     }
@@ -84,12 +87,10 @@ Window {
                     paused: !root.visible
                     fillMode: AnimatedImage.PreserveAspectFit
                     asynchronous: true
-                    // Bound decoding memory to the display size and avoid
-                    // keeping every frame of a large GIF in the QML cache.
-                    cache: false
-                    sourceSize: Qt.size(
-                        Math.max(1, Math.round(root.width * Screen.devicePixelRatio)),
-                        Math.max(1, Math.round(root.height * Screen.devicePixelRatio)))
+                    // Decode frames at the GIF's native size; setting sourceSize
+                    // to the full window would allocate full-screen frames for
+                    // every animation frame on Android.
+                    cache: true
                     visible: status === AnimatedImage.Ready
                 }
 

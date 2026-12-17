@@ -2,8 +2,8 @@
 #define GIF_CONTROLLER_H
 
 #include <QAbstractItemModel>
+#include <QHash>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QThreadPool>
 #include <QUrl>
@@ -25,6 +25,8 @@ class GifController : public QObject
     Q_PROPERTY(QUrl currentFolderUrl READ currentFolderUrl NOTIFY currentFolderChanged)
     Q_PROPERTY(bool hasFolder READ hasFolder NOTIFY currentFolderChanged)
     Q_PROPERTY(QUrl mutatingUrl READ mutatingUrl NOTIFY mutatingUrlChanged)
+    Q_PROPERTY(qreal thumbnailPixelRatio READ thumbnailPixelRatio
+               WRITE setThumbnailPixelRatio NOTIFY thumbnailPixelRatioChanged)
 
 public:
     explicit GifController(ThumbnailProvider *provider, QObject *parent = nullptr);
@@ -39,6 +41,8 @@ public:
     QUrl currentFolderUrl() const;
     bool hasFolder() const;
     QUrl mutatingUrl() const;
+    qreal thumbnailPixelRatio() const;
+    void setThumbnailPixelRatio(qreal ratio);
 
     Q_INVOKABLE QString loadFolder(const QUrl &url);
     Q_INVOKABLE QString loadFolderUrl(const QUrl &url);
@@ -52,7 +56,9 @@ public:
     Q_INVOKABLE QUrl playbackUrl(const QUrl &fileUrl) const;
     // Prepares a playable URL off the GUI thread (Android copies the SAF
     // document into the playback cache) and emits playbackReady when done.
-    Q_INVOKABLE void preparePlayback(const QUrl &url);
+    // Returns a request id so QML can match the result without comparing URL
+    // strings (percent-encoding of non-ASCII names can differ across QML).
+    Q_INVOKABLE int preparePlayback(const QUrl &url);
     Q_INVOKABLE void applySettings();
     Q_INVOKABLE void shutdown();
 
@@ -65,7 +71,8 @@ signals:
     void loadFailed(const QString &message);
     void fileAboutToChange(const QUrl &url);
     void mutatingUrlChanged();
-    void playbackReady(const QUrl &url, const QUrl &source);
+    void thumbnailPixelRatioChanged();
+    void playbackReady(int requestId, const QUrl &url, const QUrl &source);
 
 private:
     void beginFileMutation(const QUrl &url);
@@ -76,7 +83,8 @@ private:
     GifLibrary *library = nullptr;
     QUrl mutating_url;
     QThreadPool playback_pool;
-    QSet<QUrl> playback_pending;
+    QHash<QUrl, int> playback_pending;
+    int playback_request_serial = 0;
 };
 
 #endif // GIF_CONTROLLER_H

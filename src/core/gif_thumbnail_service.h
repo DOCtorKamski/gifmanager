@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QImage>
+#include <QList>
 #include <QObject>
 #include <QSize>
 #include <QThreadPool>
@@ -37,6 +38,11 @@ public:
     ~GifThumbnailService() override;
 
     void setThumbnailSize(const QSize &size);
+    // Device pixel ratio applied to the logical thumbnail size. The decoded
+    // image is capped to a maximum dimension so HiDPI phones get sharp cells
+    // without allocating huge bitmaps.
+    void setPixelRatio(qreal ratio);
+    qreal pixelRatio() const { return pixel_ratio; }
     void request(const QUrl &url, bool urgent = false);
     void release(const QUrl &url);
     void clear();
@@ -45,14 +51,24 @@ signals:
     void thumbnailReady(const QUrl &url, const QImage &image);
 
 private:
+    QSize requestSize() const;
     void startRequest(const QUrl &url, quint64 generation, bool urgent);
     void finishRequest(const QUrl &url, quint64 generation,
                        const std::shared_ptr<ThumbnailRequestState> &state,
                        const QImage &image);
+    bool takeCached(const QUrl &url, QImage *image);
+    void insertCache(const QUrl &url, const QImage &image);
+    void clearCache();
 
     std::shared_ptr<GifStorage> storage;
     QSize thumbnail_size;
+    qreal pixel_ratio = 1.0;
     QHash<QUrl, std::shared_ptr<ThumbnailRequestState>> pending;
+    // Bounded LRU of decoded thumbnails so scrolling back into released
+    // delegates does not hit SAF again.
+    QHash<QUrl, QImage> cache;
+    QList<QUrl> cache_order;
+    qsizetype cache_bytes = 0;
     quint64 generation = 0;
     QThreadPool pool;
 };

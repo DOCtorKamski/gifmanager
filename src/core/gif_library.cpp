@@ -9,6 +9,7 @@
 
 #include <QSortFilterProxyModel>
 
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -39,6 +40,7 @@ GifLibrary::GifLibrary(ThumbnailProvider *provider,
     proxy_model->setDynamicSortFilter(true);
 
     thumbnail_service = new GifThumbnailService(storage, this);
+    thumbnail_service->setPixelRatio(thumbnail_pixel_ratio);
     connect(thumbnail_service, &GifThumbnailService::thumbnailReady,
             gif_model, &GifModel::setThumbnail);
 }
@@ -157,6 +159,22 @@ void GifLibrary::releaseThumbnail(const QUrl &url)
         thumbnail_service->release(url);
     if (gif_model)
         gif_model->clearThumbnail(url);
+}
+
+void GifLibrary::setThumbnailPixelRatio(qreal ratio)
+{
+    ratio = std::max<qreal>(1.0, ratio);
+    if (qFuzzyCompare(thumbnail_pixel_ratio, ratio))
+        return;
+
+    thumbnail_pixel_ratio = ratio;
+    if (thumbnail_service)
+        thumbnail_service->setPixelRatio(ratio);
+
+    // Already-decoded thumbnails have the old resolution; reload so the grid
+    // asks for them again at the new device pixel ratio.
+    if (!current_container.isEmpty())
+        reloadCurrentFolder();
 }
 
 void GifLibrary::startLoading()
