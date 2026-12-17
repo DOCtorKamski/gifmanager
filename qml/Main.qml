@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Window
 
 ApplicationWindow {
     id: root
@@ -37,6 +38,14 @@ ApplicationWindow {
             width = geometry.width
             height = geometry.height
         }
+    }
+
+    // Decode thumbnails for physical pixels so cells stay sharp on HiDPI
+    // phones; reapplied automatically when the window moves between screens.
+    Binding {
+        target: GifController
+        property: "thumbnailPixelRatio"
+        value: root.screen ? root.screen.devicePixelRatio : 1.0
     }
 
     onClosing: {

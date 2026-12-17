@@ -43,6 +43,8 @@ public:
     QVariantMap neighborGif(const QUrl &url, int delta) const;
     void requestThumbnail(const QUrl &url, bool urgent = false);
     void releaseThumbnail(const QUrl &url);
+    qreal thumbnailPixelRatio() const { return thumbnail_pixel_ratio; }
+    void setThumbnailPixelRatio(qreal ratio);
     void applySettings();
     void reloadCurrentFolder();
     void stopLoading();
@@ -85,6 +87,7 @@ private:
     int progress_current = 0;
     int progress_total = 0;
     QSize loaded_thumbnail_size;
+    qreal thumbnail_pixel_ratio = 1.0;
 };
 
 #endif // GIF_LIBRARY_H

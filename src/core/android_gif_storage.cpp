@@ -275,15 +275,24 @@ QUrl AndroidGifStorage::playbackUrl(const QUrl &url)
     // streamed straight into a temporary cache file instead of being copied
     // into a Java byte array and over JNI, keeping memory flat for large GIFs.
     const QString temp_path = playback_cache.tempPath(url);
-    if (temp_path.isEmpty())
-        return url;
-
-    if (!copyDocumentToFile(url, temp_path)) {
-        QFile::remove(temp_path);
-        return url;
+    if (!temp_path.isEmpty()) {
+        if (copyDocumentToFile(url, temp_path)) {
+            const QUrl stored = playback_cache.commit(url, temp_path);
+            if (!stored.isEmpty())
+                return stored;
+        } else {
+            QFile::remove(temp_path);
+        }
+        qWarning() << "Streaming playback copy failed for" << url.toString();
     }
 
-    const QUrl stored = playback_cache.commit(url, temp_path);
+    // Fall back to the byte-array copy so playback still works if the
+    // streaming JNI path fails. Returning the content:// URL would leave
+    // AnimatedImage unable to open the document.
+    const QByteArray data = readContent(url);
+    if (data.isEmpty())
+        return url;
+    const QUrl stored = playback_cache.store(url, data);
     return stored.isEmpty() ? url : stored;
 }
 
