@@ -2,11 +2,21 @@
 
 #include "playback_cache.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrl>
+
+namespace {
+bool setModifiedTime(const QString &path, const QDateTime &time)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadWrite)
+           && file.setFileTime(time, QFileDevice::FileModificationTime);
+}
+}
 
 class TestPlaybackCache : public QObject
 {
@@ -23,6 +33,9 @@ private slots:
     void storeRejectsEmptyData();
     void commitStoresStreamedCopy();
     void commitRejectsMissingFile();
+    void prunesOldestFileOverBudget();
+    void cachedAccessRefreshesLruOrder();
+    void pruningIgnoresTemporaryFiles();
     void clearRemovesCachedFiles();
 };
 
@@ -135,6 +148,81 @@ void TestPlaybackCache::commitRejectsMissingFile()
 
     QVERIFY(cache.commit(source, temp).isEmpty());
     QVERIFY(cache.cachedUrl(source).isEmpty());
+}
+
+void TestPlaybackCache::prunesOldestFileOverBudget()
+{
+    PlaybackCache cache(12);
+    const QUrl first(QStringLiteral("content://provider/document/first.gif"));
+    const QUrl second(QStringLiteral("content://provider/document/second.gif"));
+    const QUrl third(QStringLiteral("content://provider/document/third.gif"));
+
+    QVERIFY(!cache.store(first, QByteArrayLiteral("12345")).isEmpty());
+    QVERIFY(!cache.store(second, QByteArrayLiteral("67890")).isEmpty());
+
+    const QDateTime now = QDateTime::currentDateTime();
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(first), now.addSecs(-120)));
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(second), now.addSecs(-60)));
+
+    QVERIFY(!cache.store(third, QByteArrayLiteral("abcde")).isEmpty());
+
+    QVERIFY(!QFileInfo::exists(PlaybackCache::filePath(first)));
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(second)));
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(third)));
+}
+
+void TestPlaybackCache::cachedAccessRefreshesLruOrder()
+{
+    PlaybackCache cache(12);
+    const QUrl first(QStringLiteral("content://provider/document/first.gif"));
+    const QUrl second(QStringLiteral("content://provider/document/second.gif"));
+    const QUrl third(QStringLiteral("content://provider/document/third.gif"));
+
+    QVERIFY(!cache.store(first, QByteArrayLiteral("12345")).isEmpty());
+    QVERIFY(!cache.store(second, QByteArrayLiteral("67890")).isEmpty());
+
+    const QDateTime now = QDateTime::currentDateTime();
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(first), now.addSecs(-120)));
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(second), now.addSecs(-60)));
+
+    QVERIFY(!cache.cachedUrl(first).isEmpty());
+
+    QVERIFY(!cache.store(third, QByteArrayLiteral("abcde")).isEmpty());
+
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(first)));
+    QVERIFY(!QFileInfo::exists(PlaybackCache::filePath(second)));
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(third)));
+}
+
+void TestPlaybackCache::pruningIgnoresTemporaryFiles()
+{
+    PlaybackCache cache(12);
+    const QUrl first(QStringLiteral("content://provider/document/first.gif"));
+    const QUrl second(QStringLiteral("content://provider/document/second.gif"));
+    const QUrl third(QStringLiteral("content://provider/document/third.gif"));
+    const QUrl pending(QStringLiteral("content://provider/document/pending.gif"));
+
+    QVERIFY(!cache.store(first, QByteArrayLiteral("12345")).isEmpty());
+    QVERIFY(!cache.store(second, QByteArrayLiteral("67890")).isEmpty());
+
+    const QString temp = cache.tempPath(pending);
+    QVERIFY(!temp.isEmpty());
+    {
+        QFile file(temp);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(QByteArray(100, 'x')), 100);
+    }
+
+    const QDateTime now = QDateTime::currentDateTime();
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(first), now.addSecs(-120)));
+    QVERIFY(setModifiedTime(PlaybackCache::filePath(second), now.addSecs(-60)));
+
+    QVERIFY(!cache.store(third, QByteArrayLiteral("abcde")).isEmpty());
+
+    QVERIFY(!QFileInfo::exists(PlaybackCache::filePath(first)));
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(second)));
+    QVERIFY(QFileInfo::exists(PlaybackCache::filePath(third)));
+    QVERIFY(QFileInfo::exists(temp));
 }
 
 void TestPlaybackCache::clearRemovesCachedFiles()

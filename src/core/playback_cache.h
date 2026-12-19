@@ -18,7 +18,9 @@
 class PlaybackCache
 {
 public:
-    PlaybackCache();
+    static constexpr qint64 DefaultMaxCacheBytes = 64 * 1024 * 1024;
+
+    explicit PlaybackCache(qint64 max_bytes = DefaultMaxCacheBytes);
     ~PlaybackCache();
 
     // Local file URL for source, or an empty URL when nothing is cached yet.
@@ -48,9 +50,12 @@ public:
 private:
     QUrl cachedUrlUnlocked(const QUrl &source) const;
     void ensureCleaned() const;
+    void touchUnlocked(const QString &path) const;
+    void pruneUnlocked(const QString &protected_path) const;
 
     mutable QMutex mutex;
     mutable QFuture<void> startup_cleanup;
+    qint64 max_cache_bytes;
 };
 
 #endif // PLAYBACK_CACHE_H
