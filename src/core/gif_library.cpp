@@ -5,6 +5,7 @@
 #include "gif_storage_factory.h"
 #include "gif_thumbnail_service.h"
 #include "settings.h"
+#include "thumbnail_cache.h"
 #include "thumbnail_provider.h"
 
 #include <QSortFilterProxyModel>
@@ -40,6 +41,12 @@ GifLibrary::GifLibrary(ThumbnailProvider *provider,
     proxy_model->setDynamicSortFilter(true);
 
     thumbnail_service = new GifThumbnailService(storage, this);
+    if (storage->usesPersistentThumbnailCache()) {
+        // SAF thumbnails are expensive to decode; reuse them across folder
+        // switches and app restarts. Desktop stays memory-only.
+        thumbnail_service->setPersistentCache(
+            std::make_shared<ThumbnailCache>());
+    }
     thumbnail_service->setPixelRatio(thumbnail_pixel_ratio);
     connect(thumbnail_service, &GifThumbnailService::thumbnailReady,
             gif_model, &GifModel::setThumbnail);
@@ -149,8 +156,16 @@ QVariantMap GifLibrary::neighborGif(const QUrl &url, int delta) const
 
 void GifLibrary::requestThumbnail(const QUrl &url, bool urgent)
 {
-    if (thumbnail_service && gif_model->contains(url))
+    if (!thumbnail_service || !gif_model->contains(url))
+        return;
+
+    GifItem item;
+    if (gif_model->gifItem(url, &item)) {
+        thumbnail_service->request(url, urgent, item.lastModifiedMs,
+                                   item.fileSize);
+    } else {
         thumbnail_service->request(url, urgent);
+    }
 }
 
 void GifLibrary::releaseThumbnail(const QUrl &url)

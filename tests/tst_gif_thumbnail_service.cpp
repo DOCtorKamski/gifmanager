@@ -2,8 +2,10 @@
 
 #include "desktop_gif_storage.h"
 #include "gif_thumbnail_service.h"
+#include "thumbnail_cache.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -91,6 +93,8 @@ private slots:
     void clearDropsCachedThumbnails();
     void pixelRatioScalesRequestAndCapsSize();
     void missingThumbnailBecomesPlaceholder();
+    void persistentCacheSurvivesClearAndInvalidates();
+    void persistentCacheSkipsPlaceholder();
 };
 
 void TestGifThumbnailService::loadsRequestedThumbnail()
@@ -290,6 +294,66 @@ void TestGifThumbnailService::missingThumbnailBecomesPlaceholder()
     const QImage image = spy.takeFirst().at(1).value<QImage>();
     QVERIFY(!image.isNull());
     QCOMPARE(image.size(), QSize(12, 9));
+}
+
+void TestGifThumbnailService::persistentCacheSurvivesClearAndInvalidates()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("a.gif"));
+    QVERIFY(writeFile(path, tinyGif()));
+
+    QTemporaryDir cache_dir;
+    QVERIFY(cache_dir.isValid());
+    auto storage = std::make_shared<CountingStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(8, 8));
+    service.setPersistentCache(
+        std::make_shared<ThumbnailCache>(cache_dir.path(), 1024 * 1024));
+
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+    const QUrl url = QUrl::fromLocalFile(path);
+
+    service.request(url, true, 1000, 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 1);
+    QVERIFY(QFileInfo::exists(ThumbnailCache::filePath(
+        cache_dir.path(), url, QSize(8, 8), 1000, 2000)));
+
+    // clear() drops the in-memory cache for a folder switch, but the disk entry
+    // should still satisfy the next request without touching storage.
+    service.clear();
+    spy.clear();
+    service.request(url, true, 1000, 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 1);
+
+    // A changed document revision must miss the cache and decode again.
+    service.clear();
+    spy.clear();
+    service.request(url, true, 1001, 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(storage->calls.load(), 2);
+}
+
+void TestGifThumbnailService::persistentCacheSkipsPlaceholder()
+{
+    QTemporaryDir cache_dir;
+    QVERIFY(cache_dir.isValid());
+
+    auto storage = std::make_shared<NullStorage>();
+    GifThumbnailService service(storage);
+    service.setThumbnailSize(QSize(12, 9));
+    service.setPersistentCache(
+        std::make_shared<ThumbnailCache>(cache_dir.path(), 1024 * 1024));
+
+    QSignalSpy spy(&service, &GifThumbnailService::thumbnailReady);
+    const QUrl url(QStringLiteral("file:///does-not-exist.gif"));
+    service.request(url, true, 123, 456);
+
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QVERIFY(!QFileInfo::exists(ThumbnailCache::filePath(
+        cache_dir.path(), url, QSize(12, 9), 123, 456)));
 }
 
 QTEST_GUILESS_MAIN(TestGifThumbnailService)

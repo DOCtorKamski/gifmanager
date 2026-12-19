@@ -2,6 +2,7 @@
 
 #include "desktop_gif_storage.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -39,6 +40,7 @@ private slots:
     void planRenameRejectsInvalidCharacters();
     void planRenameRejectsExistingTarget();
     void renameFileMovesFile();
+    void listGifsIncludesFileMetadata();
     void playbackUrlReturnsSameUrl();
 };
 
@@ -193,6 +195,26 @@ void TestDesktopGifStorage::playbackUrlReturnsSameUrl()
     QCOMPARE(storage.playbackUrl(url), url);
     QCOMPARE(storage.playbackUrl(QUrl(QStringLiteral("http://x/y.gif"))),
              QUrl(QStringLiteral("http://x/y.gif")));
+}
+
+void TestDesktopGifStorage::listGifsIncludesFileMetadata()
+{
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const QString path = folder.filePath(QStringLiteral("photo.gif"));
+    QVERIFY(writeFile(path, QByteArrayLiteral("data")));
+    const QFileInfo info(path);
+
+    DesktopGifStorage storage;
+    const GifStorage::Listing listing =
+        storage.listGifs(QUrl::fromLocalFile(folder.path()));
+    QVERIFY(listing.error.isEmpty());
+    QCOMPARE(listing.items.size(), 1);
+    const GifItem &item = listing.items.at(0);
+    QCOMPARE(item.fileName, QStringLiteral("photo.gif"));
+    QCOMPARE(item.fileSize, qint64(info.size()));
+    QCOMPARE(item.lastModifiedMs,
+             info.lastModified().toMSecsSinceEpoch());
 }
 
 QTEST_GUILESS_MAIN(TestDesktopGifStorage)

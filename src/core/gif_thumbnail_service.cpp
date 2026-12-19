@@ -1,4 +1,5 @@
 #include "gif_thumbnail_service.h"
+#include "thumbnail_cache.h"
 
 #include <QMetaObject>
 #include <QThread>
@@ -38,12 +39,17 @@ QImage makeLazyThumbnail(const QImage &image, const QSize &size)
 class ThumbnailJob : public QRunnable
 {
 public:
-    ThumbnailJob(std::shared_ptr<GifStorage> storage, QUrl url, QSize size,
+    ThumbnailJob(std::shared_ptr<GifStorage> storage,
+                 std::shared_ptr<ThumbnailCache> cache, QUrl url, QSize size,
+                 qint64 last_modified_ms, qint64 file_size,
                  std::shared_ptr<ThumbnailRequestState> state,
                  std::function<void(QImage)> deliver_)
         : storage(std::move(storage))
+        , cache(std::move(cache))
         , url(std::move(url))
         , size(size)
+        , last_modified_ms(last_modified_ms)
+        , file_size(file_size)
         , state(std::move(state))
         , deliver(std::move(deliver_))
     {
@@ -62,8 +68,21 @@ public:
             return;
         }
 
-        const QImage image =
-            makeLazyThumbnail(storage->readThumbnail(url, size), size);
+        QImage image;
+        bool loaded_from_disk = false;
+        if (cache) {
+            loaded_from_disk = cache->load(url, size, last_modified_ms,
+                                           file_size, &image);
+        }
+        if (!loaded_from_disk) {
+            const QImage source = storage->readThumbnail(url, size);
+            image = makeLazyThumbnail(source, size);
+            // Missing/broken files become cached placeholders in memory only;
+            // writing them to disk would hide a file that appears later.
+            if (cache && !source.isNull()) {
+                cache->store(url, size, last_modified_ms, file_size, image);
+            }
+        }
 
         // release()/clear() may have cancelled the request while the worker
         // was decoding; its result must not reach the model.
@@ -75,8 +94,11 @@ public:
 
 private:
     std::shared_ptr<GifStorage> storage;
+    std::shared_ptr<ThumbnailCache> cache;
     QUrl url;
     QSize size;
+    qint64 last_modified_ms;
+    qint64 file_size;
     std::shared_ptr<ThumbnailRequestState> state;
     std::function<void(QImage)> deliver;
 };
@@ -126,6 +148,12 @@ void GifThumbnailService::setPixelRatio(qreal ratio)
     clear();
 }
 
+void GifThumbnailService::setPersistentCache(
+    std::shared_ptr<ThumbnailCache> cache)
+{
+    persistent_cache = std::move(cache);
+}
+
 QSize GifThumbnailService::requestSize() const
 {
     QSize size(std::max(1, qRound(thumbnail_size.width() * pixel_ratio)),
@@ -139,7 +167,8 @@ QSize GifThumbnailService::requestSize() const
     return size;
 }
 
-void GifThumbnailService::request(const QUrl &url, bool urgent)
+void GifThumbnailService::request(const QUrl &url, bool urgent,
+                                  qint64 last_modified_ms, qint64 file_size)
 {
     if (!storage || url.isEmpty() || !thumbnail_size.isValid())
         return;
@@ -150,6 +179,8 @@ void GifThumbnailService::request(const QUrl &url, bool urgent)
         if (!urgent || state->urgent.load())
             return;
 
+        const qint64 existing_modified = state->last_modified_ms;
+        const qint64 existing_size = state->file_size;
         state->urgent.store(true);
 
         // A queued prefetch can still be replaced with a higher-priority job
@@ -160,11 +191,11 @@ void GifThumbnailService::request(const QUrl &url, bool urgent)
                 expected, ThumbnailRequestState::Cancelled)) {
             return;
         }
-        startRequest(url, generation, true);
+        startRequest(url, generation, true, existing_modified, existing_size);
         return;
     }
 
-    startRequest(url, generation, urgent);
+    startRequest(url, generation, urgent, last_modified_ms, file_size);
 }
 
 void GifThumbnailService::release(const QUrl &url)
@@ -236,11 +267,15 @@ void GifThumbnailService::insertCache(const QUrl &url, const QImage &image)
     }
 }
 
-void GifThumbnailService::startRequest(const QUrl &url, quint64 request_generation,
-                                       bool urgent)
+void GifThumbnailService::startRequest(const QUrl &url,
+                                       quint64 request_generation, bool urgent,
+                                       qint64 last_modified_ms,
+                                       qint64 file_size)
 {
     auto state = std::make_shared<ThumbnailRequestState>();
     state->urgent.store(urgent);
+    state->last_modified_ms = last_modified_ms;
+    state->file_size = file_size;
     pending.insert(url, state);
 
     QImage cached;
@@ -257,9 +292,10 @@ void GifThumbnailService::startRequest(const QUrl &url, quint64 request_generati
     }
 
     const std::shared_ptr<GifStorage> storage_copy = storage;
+    const std::shared_ptr<ThumbnailCache> cache_copy = persistent_cache;
     const QSize size = requestSize();
     auto *job = new ThumbnailJob(
-        storage_copy, url, size, state,
+        storage_copy, cache_copy, url, size, last_modified_ms, file_size, state,
         [this, url, request_generation, state](const QImage &image) {
             QMetaObject::invokeMethod(
                 this,

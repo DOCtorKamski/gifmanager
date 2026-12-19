@@ -16,6 +16,7 @@ class TestGifModel : public QObject
 private slots:
     void roleNamesMatchTheQmlContract();
     void resetFilesPopulatesRows();
+    void resetFilesPreservesMetadata();
     void invalidIndexReturnsNothing();
     void thumbnailStartsHidden();
     void setThumbnailPublishesImage();
@@ -76,6 +77,21 @@ void TestGifModel::resetFilesPopulatesRows()
              QStringLiteral("b.gif"));
     QCOMPARE(model.data(model.index(1), GifModel::FileNameRole).toString(),
              QStringLiteral("a.gif"));
+}
+
+void TestGifModel::resetFilesPreservesMetadata()
+{
+    const QUrl url = QUrl::fromLocalFile(QStringLiteral("/gifs/a.gif"));
+    model.resetFiles({GifItem{url, QStringLiteral("a.gif"), 12345, 6789}});
+
+    GifItem item;
+    QVERIFY(model.gifItem(url, &item));
+    QCOMPARE(item.url, url);
+    QCOMPARE(item.fileName, QStringLiteral("a.gif"));
+    QCOMPARE(item.lastModifiedMs, qint64(12345));
+    QCOMPARE(item.fileSize, qint64(6789));
+    QVERIFY(!model.gifItem(QUrl::fromLocalFile(QStringLiteral("/gifs/missing.gif")),
+                           &item));
 }
 
 void TestGifModel::invalidIndexReturnsNothing()
