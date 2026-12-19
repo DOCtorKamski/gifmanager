@@ -12,6 +12,7 @@ Window {
     // document into the playback cache on a worker thread).
     property url playbackSource: ""
     property int playbackRequestId: 0
+    property bool playbackLoading: false
 
     signal closeRequested()
     signal deleteRequested()
@@ -29,11 +30,34 @@ Window {
     onClosing: root.closeRequested()
 
     function preparePlayback() {
-        root.playbackSource = ""
-        if (root.fileUrl.toString().length > 0)
-            root.playbackRequestId = GifController.preparePlayback(root.fileUrl)
-        else
+        if (root.fileUrl.toString().length === 0) {
             root.playbackRequestId = 0
+            root.playbackLoading = false
+            root.playbackSource = ""
+            return
+        }
+        root.playbackRequestId = GifController.preparePlayback(root.fileUrl)
+        root.playbackLoading = root.playbackRequestId > 0
+    }
+
+    function prefetchNeighbor(delta) {
+        const gif = GifController.neighborGif(root.fileUrl, delta)
+        if (!gif.fileUrl || gif.fileUrl.toString().length === 0)
+            return
+        GifController.preparePlayback(gif.fileUrl)
+    }
+
+    // While the current GIF is displayed, warm the playback cache for the
+    // adjacent GIFs so swiping is instant. If the user swipes before the
+    // prefetch finishes, preparePlayback() returns the same pending request
+    // id and this window adopts its result. If the user swipes after it
+    // finished, preparePlayback() hits the playback cache and only needs a
+    // quick background lookup.
+    function prefetchNeighbors() {
+        if (!root.visible)
+            return
+        prefetchNeighbor(1)
+        prefetchNeighbor(-1)
     }
 
     onFileUrlChanged: preparePlayback()
@@ -49,8 +73,11 @@ Window {
     Connections {
         target: GifController
         function onPlaybackReady(requestId, url, source) {
-            if (requestId === root.playbackRequestId)
-                root.playbackSource = source
+            if (requestId !== root.playbackRequestId)
+                return
+            root.playbackSource = source
+            root.playbackLoading = false
+            root.prefetchNeighbors()
         }
     }
 
@@ -99,8 +126,9 @@ Window {
                     text: qsTr("Loading GIF...")
                     color: "#dddddd"
                     visible: root.fileUrl.toString().length > 0
-                             && viewerImage.status !== AnimatedImage.Ready
                              && viewerImage.status !== AnimatedImage.Error
+                             && (root.playbackLoading
+                                 || viewerImage.status !== AnimatedImage.Ready)
                 }
 
                 Label {
