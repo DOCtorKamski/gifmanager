@@ -23,7 +23,11 @@ struct ThumbnailRequestState
 
     std::atomic<int> phase{Queued};
     std::atomic_bool urgent{false};
+    qint64 last_modified_ms = 0;
+    qint64 file_size = 0;
 };
+
+class ThumbnailCache;
 
 // Loads grid thumbnails on demand. The grid requests only the cells that are
 // currently visible, so opening a large folder no longer decodes every GIF
@@ -43,7 +47,9 @@ public:
     // without allocating huge bitmaps.
     void setPixelRatio(qreal ratio);
     qreal pixelRatio() const { return pixel_ratio; }
-    void request(const QUrl &url, bool urgent = false);
+    void setPersistentCache(std::shared_ptr<ThumbnailCache> cache);
+    void request(const QUrl &url, bool urgent = false,
+                 qint64 last_modified_ms = 0, qint64 file_size = 0);
     void release(const QUrl &url);
     void clear();
 
@@ -52,7 +58,8 @@ signals:
 
 private:
     QSize requestSize() const;
-    void startRequest(const QUrl &url, quint64 generation, bool urgent);
+    void startRequest(const QUrl &url, quint64 generation, bool urgent,
+                      qint64 last_modified_ms, qint64 file_size);
     void finishRequest(const QUrl &url, quint64 generation,
                        const std::shared_ptr<ThumbnailRequestState> &state,
                        const QImage &image);
@@ -61,6 +68,7 @@ private:
     void clearCache();
 
     std::shared_ptr<GifStorage> storage;
+    std::shared_ptr<ThumbnailCache> persistent_cache;
     QSize thumbnail_size;
     qreal pixel_ratio = 1.0;
     QHash<QUrl, std::shared_ptr<ThumbnailRequestState>> pending;

@@ -42,6 +42,9 @@ public:
     virtual Listing listGifs(const QUrl &container,
                              const StopPredicate &shouldStop = {}) = 0;
     virtual QImage readThumbnail(const QUrl &url, const QSize &size) = 0;
+    // SAF thumbnails are expensive to decode across sessions; the Android
+    // backend opts into the persistent disk cache, desktop stays memory-only.
+    virtual bool usesPersistentThumbnailCache() const { return false; }
 
     // Returns a URL the QML AnimatedImage can open for full animation.
     // Desktop returns the input unchanged; Android copies the document bytes

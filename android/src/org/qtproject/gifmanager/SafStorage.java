@@ -85,7 +85,9 @@ public final class SafStorage {
         try (Cursor cursor = resolver.query(children, new String[]{
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE
         }, null, null, null)) {
             if (cursor == null) {
                 return null;
@@ -97,6 +99,10 @@ public final class SafStorage {
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME);
             final int mimeIndex = cursor.getColumnIndex(
                     DocumentsContract.Document.COLUMN_MIME_TYPE);
+            final int modifiedIndex = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+            final int sizeIndex = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_SIZE);
             if (idIndex < 0 || nameIndex < 0) {
                 return null;
             }
@@ -112,18 +118,26 @@ public final class SafStorage {
 
                 final String documentId = cursor.getString(idIndex);
                 final Uri document = documentUri(tree, documentId);
-                entries.add(new String[]{document.toString(), name});
+                final long modified = modifiedIndex >= 0
+                        && !cursor.isNull(modifiedIndex)
+                        ? cursor.getLong(modifiedIndex) : 0L;
+                final long size = sizeIndex >= 0 && !cursor.isNull(sizeIndex)
+                        ? cursor.getLong(sizeIndex) : 0L;
+                entries.add(new String[]{document.toString(), name,
+                        Long.toString(modified), Long.toString(size)});
             }
         } catch (Exception e) {
             return null;
         }
 
         // The C++ backend sorts once for both platforms, so the cursor order can
-        // be forwarded as-is.
-        final String[] result = new String[entries.size() * 2];
+        // be forwarded as-is. Each entry carries url, name, modified ms, size.
+        final String[] result = new String[entries.size() * 4];
         for (int i = 0; i < entries.size(); ++i) {
-            result[i * 2] = entries.get(i)[0];
-            result[i * 2 + 1] = entries.get(i)[1];
+            result[i * 4] = entries.get(i)[0];
+            result[i * 4 + 1] = entries.get(i)[1];
+            result[i * 4 + 2] = entries.get(i)[2];
+            result[i * 4 + 3] = entries.get(i)[3];
         }
         return result;
     }

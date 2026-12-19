@@ -41,6 +41,7 @@ qt_add_library(gifmanager_core STATIC
     src/core/gif_thumbnail_service.h src/core/gif_thumbnail_service.cpp
     src/core/path_utils.h src/core/path_utils.cpp
     src/core/playback_cache.h src/core/playback_cache.cpp
+    src/core/thumbnail_cache.h src/core/thumbnail_cache.cpp
     src/core/thumbnail_provider.h src/core/thumbnail_provider.cpp
     src/core/settings.h src/core/settings.cpp
 )

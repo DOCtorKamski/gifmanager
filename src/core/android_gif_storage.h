@@ -21,6 +21,7 @@ public:
     Listing listGifs(const QUrl &container,
                      const StopPredicate &shouldStop = {}) override;
     QImage readThumbnail(const QUrl &url, const QSize &size) override;
+    bool usesPersistentThumbnailCache() const override { return true; }
     QUrl playbackUrl(const QUrl &url) override;
 
     QString validateFile(const QUrl &url) const override;

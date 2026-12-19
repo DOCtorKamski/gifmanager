@@ -219,16 +219,20 @@ GifStorage::Listing AndroidGifStorage::listGifs(const QUrl &container,
         return listing;
     }
 
-    listing.items.reserve(values.size() / 2);
+    listing.items.reserve(values.size() / 4);
 
-    for (qsizetype i = 0; i + 1 < values.size(); i += 2) {
+    for (qsizetype i = 0; i + 3 < values.size(); i += 4) {
         if (shouldStop && shouldStop())
             break;
 
-        const QUrl url(values.at(i));
-        if (url.isEmpty())
+        GifItem item;
+        item.url = QUrl(values.at(i));
+        if (item.url.isEmpty())
             continue;
-        listing.items.append({url, values.at(i + 1)});
+        item.fileName = values.at(i + 1);
+        item.lastModifiedMs = values.at(i + 2).toLongLong();
+        item.fileSize = values.at(i + 3).toLongLong();
+        listing.items.append(item);
     }
 
     std::sort(listing.items.begin(), listing.items.end(),

@@ -34,6 +34,7 @@ public:
     bool clearThumbnail(const QUrl &url);
     bool removeFile(const QUrl &url);
     bool contains(const QUrl &url) const;
+    bool gifItem(const QUrl &url, GifItem *item) const;
 
 private:
     struct Item {
@@ -42,6 +43,8 @@ private:
         QString image_id;
         quint64 revision = 0;
         bool thumbnail_ready = false;
+        qint64 last_modified_ms = 0;
+        qint64 file_size = 0;
     };
 
     QString makeImageId(const Item &item) const;

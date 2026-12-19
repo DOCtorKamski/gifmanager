@@ -1,5 +1,6 @@
 #include "desktop_gif_storage.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -44,8 +45,10 @@ GifStorage::Listing DesktopGifStorage::listGifs(const QUrl &container,
 
         iterator.next();
         const QFileInfo info = iterator.fileInfo();
-        listing.items.append(
-            {QUrl::fromLocalFile(info.absoluteFilePath()), info.fileName()});
+        listing.items.append({QUrl::fromLocalFile(info.absoluteFilePath()),
+                              info.fileName(),
+                              info.lastModified().toMSecsSinceEpoch(),
+                              info.size()});
     }
 
     std::sort(listing.items.begin(), listing.items.end(),

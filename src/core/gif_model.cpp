@@ -69,6 +69,8 @@ void GifModel::resetFiles(const QList<GifItem> &gif_items)
         Item item;
         item.url = gif_item.url;
         item.file_name = gif_item.fileName;
+        item.last_modified_ms = gif_item.lastModifiedMs;
+        item.file_size = gif_item.fileSize;
         url_to_row.insert(item.url, items.size());
         items.append(item);
     }
@@ -145,6 +147,22 @@ bool GifModel::removeFile(const QUrl &url)
 bool GifModel::contains(const QUrl &url) const
 {
     return url_to_row.contains(url);
+}
+
+bool GifModel::gifItem(const QUrl &url, GifItem *item) const
+{
+    if (!item)
+        return false;
+    const auto it = url_to_row.constFind(url);
+    if (it == url_to_row.constEnd())
+        return false;
+
+    const Item &entry = items.at(it.value());
+    item->url = entry.url;
+    item->fileName = entry.file_name;
+    item->lastModifiedMs = entry.last_modified_ms;
+    item->fileSize = entry.file_size;
+    return true;
 }
 
 QString GifModel::makeImageId(const Item &item) const
