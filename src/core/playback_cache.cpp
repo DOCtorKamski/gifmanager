@@ -1,6 +1,7 @@
 #include "playback_cache.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,8 +10,12 @@
 #include <QThread>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
 
-PlaybackCache::PlaybackCache() = default;
+PlaybackCache::PlaybackCache(qint64 max_bytes)
+    : max_cache_bytes(qMax<qint64>(0, max_bytes))
+{
+}
 
 PlaybackCache::~PlaybackCache()
 {
@@ -38,11 +43,57 @@ void PlaybackCache::ensureCleaned() const
         startup_cleanup.waitForFinished();
 }
 
+void PlaybackCache::touchUnlocked(const QString &path) const
+{
+    QFile file(path);
+    if (file.open(QIODevice::ReadWrite)) {
+        file.setFileTime(QDateTime::currentDateTime(),
+                         QFileDevice::FileModificationTime);
+    }
+}
+
+void PlaybackCache::pruneUnlocked(const QString &protected_path) const
+{
+    QList<QFileInfo> files;
+    qint64 total = 0;
+    const QFileInfoList entries =
+        QDir(directory()).entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+    for (const QFileInfo &info : entries) {
+        if (info.suffix() != QLatin1String("gif")
+            || info.fileName().contains(QLatin1String(".tmp-"))) {
+            continue;
+        }
+        files.append(info);
+        total += info.size();
+    }
+    if (total <= max_cache_bytes)
+        return;
+
+    std::sort(files.begin(), files.end(), [](const QFileInfo &a,
+                                             const QFileInfo &b) {
+        const QDateTime aTime = a.lastModified();
+        const QDateTime bTime = b.lastModified();
+        if (aTime != bTime)
+            return aTime < bTime;
+        return a.fileName() < b.fileName();
+    });
+
+    for (const QFileInfo &info : files) {
+        if (total <= max_cache_bytes)
+            break;
+        if (info.absoluteFilePath() == protected_path)
+            continue;
+        if (QFile::remove(info.absoluteFilePath()))
+            total -= info.size();
+    }
+}
+
 QUrl PlaybackCache::cachedUrlUnlocked(const QUrl &source) const
 {
     const QString path = filePath(source);
     if (!QFileInfo::exists(path))
         return {};
+    touchUnlocked(path);
     return QUrl::fromLocalFile(path);
 }
 
@@ -70,6 +121,7 @@ QUrl PlaybackCache::store(const QUrl &source, const QByteArray &data)
         || !file.commit()) {
         return {};
     }
+    pruneUnlocked(path);
     return QUrl::fromLocalFile(path);
 }
 
@@ -120,6 +172,7 @@ QUrl PlaybackCache::commit(const QUrl &source, const QString &temp_path)
         QFile::remove(temp_path);
         return {};
     }
+    pruneUnlocked(path);
     return QUrl::fromLocalFile(path);
 }
 
