@@ -10,8 +10,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
 #include <atomic>
@@ -122,6 +124,45 @@ public:
     mutable std::atomic_int playback_calls{0};
 };
 
+class BlockingPlaybackStorage : public FakeGifStorage
+{
+public:
+    QUrl playbackUrl(const QUrl &url) override
+    {
+        const int call = playback_calls.fetch_add(1) + 1;
+        {
+            QMutexLocker locker(&started_mutex);
+            started_urls.append(url);
+        }
+        // Bound the wait so a failed assertion cannot deadlock controller
+        // teardown waiting for this worker.
+        for (int waited = 0; waited < 5000 && !release_requested.load();
+             ++waited) {
+            QThread::msleep(1);
+        }
+        return QUrl(QStringLiteral("file:///cache/playback_%1.gif").arg(call));
+    }
+
+    void releaseAll() { release_requested.store(true); }
+
+    int startedCount() const
+    {
+        QMutexLocker locker(&started_mutex);
+        return started_urls.size();
+    }
+
+    QList<QUrl> startedUrls() const
+    {
+        QMutexLocker locker(&started_mutex);
+        return started_urls;
+    }
+
+private:
+    mutable QMutex started_mutex;
+    QList<QUrl> started_urls;
+    std::atomic_bool release_requested{false};
+};
+
 } // namespace
 
 class TestGifController : public QObject
@@ -145,6 +186,9 @@ private slots:
     void storageErrorsAreReturned();
     void playbackUrlIsDelegatedToStorage();
     void preparePlaybackEmitsReady();
+    void runningPrefetchIsPromotedWithoutDuplicateWork();
+    void queuedPrefetchIsPromotedWithoutDuplicateWork();
+    void foregroundDropsQueuedPrefetches();
     void thumbnailPixelRatioIsClampedAndNotified();
 
 private:
@@ -527,6 +571,109 @@ void TestGifController::preparePlaybackEmitsReady()
     QCOMPARE(ready.first().at(1).toUrl(), file);
     QCOMPARE(ready.first().at(2).toUrl(), cached);
     QCOMPARE(storage->playback_calls.load(), 1);
+}
+
+void TestGifController::runningPrefetchIsPromotedWithoutDuplicateWork()
+{
+    const QUrl file(QStringLiteral("content://test/tree/document/1"));
+
+    auto storage = std::make_shared<BlockingPlaybackStorage>();
+
+    ThumbnailProvider provider;
+    GifController controller(&provider, storage);
+
+    QSignalSpy ready(&controller, &GifController::playbackReady);
+    const int prefetch_id = controller.prefetchPlayback(file);
+    QVERIFY(prefetch_id > 0);
+    QTRY_VERIFY_WITH_TIMEOUT(storage->startedCount() == 1, 5000);
+
+    // The prefetch is already running on the worker. Promoting it keeps the
+    // same request id and must not schedule a second copy.
+    QCOMPARE(controller.prefetchPlayback(file), prefetch_id);
+    QCOMPARE(controller.preparePlayback(file), prefetch_id);
+
+    storage->releaseAll();
+
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
+    QCOMPARE(ready.first().at(0).toInt(), prefetch_id);
+    QCOMPARE(ready.first().at(1).toUrl(), file);
+    QCOMPARE(storage->playback_calls.load(), 1);
+}
+
+void TestGifController::queuedPrefetchIsPromotedWithoutDuplicateWork()
+{
+    const QUrl active(QStringLiteral("content://test/tree/document/1"));
+    const QUrl next(QStringLiteral("content://test/tree/document/2"));
+
+    auto storage = std::make_shared<BlockingPlaybackStorage>();
+
+    ThumbnailProvider provider;
+    GifController controller(&provider, storage);
+
+    QSignalSpy ready(&controller, &GifController::playbackReady);
+
+    // Occupy the single playback worker so the prefetch stays queued.
+    const int active_id = controller.preparePlayback(active);
+    QVERIFY(active_id > 0);
+    QTRY_VERIFY_WITH_TIMEOUT(storage->startedCount() == 1, 5000);
+
+    const int prefetch_id = controller.prefetchPlayback(next);
+    QVERIFY(prefetch_id > 0);
+    QVERIFY(prefetch_id != active_id);
+    QCOMPARE(controller.prefetchPlayback(next), prefetch_id);
+    QCOMPARE(controller.preparePlayback(next), prefetch_id);
+
+    storage->releaseAll();
+
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 5000);
+    QCOMPARE(ready.at(0).at(0).toInt(), active_id);
+    QCOMPARE(ready.at(1).at(0).toInt(), prefetch_id);
+    QCOMPARE(ready.at(1).at(1).toUrl(), next);
+    QCOMPARE(storage->playback_calls.load(), 2);
+    QCOMPARE(storage->startedUrls(), QList<QUrl>() << active << next);
+}
+
+void TestGifController::foregroundDropsQueuedPrefetches()
+{
+    const QUrl active(QStringLiteral("content://test/tree/document/1"));
+    const QUrl stale_a(QStringLiteral("content://test/tree/document/2"));
+    const QUrl stale_b(QStringLiteral("content://test/tree/document/3"));
+    const QUrl target(QStringLiteral("content://test/tree/document/4"));
+
+    auto storage = std::make_shared<BlockingPlaybackStorage>();
+
+    ThumbnailProvider provider;
+    GifController controller(&provider, storage);
+
+    QSignalSpy ready(&controller, &GifController::playbackReady);
+
+    const int active_id = controller.preparePlayback(active);
+    QTRY_VERIFY_WITH_TIMEOUT(storage->startedCount() == 1, 5000);
+
+    const int stale_a_id = controller.prefetchPlayback(stale_a);
+    const int stale_b_id = controller.prefetchPlayback(stale_b);
+    QVERIFY(stale_a_id > 0);
+    QVERIFY(stale_b_id > 0);
+    QVERIFY(stale_a_id != stale_b_id);
+
+    // Opening another GIF drops queued prefetches and runs the foreground
+    // request ahead of their canceled runnables.
+    const int target_id = controller.preparePlayback(target);
+    QVERIFY(target_id > 0);
+    QVERIFY(target_id != active_id);
+    QVERIFY(target_id != stale_a_id);
+    QVERIFY(target_id != stale_b_id);
+
+    storage->releaseAll();
+
+    QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 5000);
+    QTest::qWait(50);
+    QCOMPARE(ready.count(), 2);
+    QCOMPARE(ready.at(0).at(0).toInt(), active_id);
+    QCOMPARE(ready.at(1).at(0).toInt(), target_id);
+    QCOMPARE(ready.at(1).at(1).toUrl(), target);
+    QCOMPARE(storage->playback_calls.load(), 2);
+    QCOMPARE(storage->startedUrls(), QList<QUrl>() << active << target);
 }
 
 void TestGifController::thumbnailPixelRatioIsClampedAndNotified()

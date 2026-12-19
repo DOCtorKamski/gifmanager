@@ -44,15 +44,16 @@ Window {
         const gif = GifController.neighborGif(root.fileUrl, delta)
         if (!gif.fileUrl || gif.fileUrl.toString().length === 0)
             return
-        GifController.preparePlayback(gif.fileUrl)
+        GifController.prefetchPlayback(gif.fileUrl)
     }
 
     // While the current GIF is displayed, warm the playback cache for the
-    // adjacent GIFs so swiping is instant. If the user swipes before the
-    // prefetch finishes, preparePlayback() returns the same pending request
-    // id and this window adopts its result. If the user swipes after it
-    // finished, preparePlayback() hits the playback cache and only needs a
-    // quick background lookup.
+    // adjacent GIFs so swiping is instant. Background prefetches are queued
+    // below foreground requests and dropped when another GIF is opened. If the
+    // user swipes before the prefetch finishes, preparePlayback() promotes the
+    // same pending request id and this window adopts its result. If the user
+    // swipes after it finished, preparePlayback() hits the playback cache and
+    // only needs a quick background lookup.
     function prefetchNeighbors() {
         if (!root.visible)
             return

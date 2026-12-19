@@ -9,11 +9,29 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include <atomic>
 #include <memory>
 
 class GifLibrary;
 class GifStorage;
 class ThumbnailProvider;
+
+// Tracks one background playback preparation job. The GUI thread may promote
+// a queued prefetch to the foreground (phase Queued -> Cancelled and resubmit)
+// or drop it entirely, while the worker thread transitions Queued -> Running
+// -> Finished.
+struct PlaybackRequestState
+{
+    enum Phase { Queued, Running, Cancelled, Finished };
+
+    std::atomic<int> phase{Queued};
+};
+
+struct PlaybackRequestEntry
+{
+    int id = 0;
+    std::shared_ptr<PlaybackRequestState> state;
+};
 
 class GifController : public QObject
 {
@@ -59,6 +77,10 @@ public:
     // Returns a request id so QML can match the result without comparing URL
     // strings (percent-encoding of non-ASCII names can differ across QML).
     Q_INVOKABLE int preparePlayback(const QUrl &url);
+    // Background neighbor prefetch: queued at lower priority and dropped when a
+    // foreground request for another GIF arrives. Returns a request id that is
+    // reused if the same URL is later promoted by preparePlayback().
+    Q_INVOKABLE int prefetchPlayback(const QUrl &url);
     Q_INVOKABLE void applySettings();
     Q_INVOKABLE void shutdown();
 
@@ -78,12 +100,20 @@ private:
     void beginFileMutation(const QUrl &url);
     void finishFileMutation();
     void setMutatingUrl(const QUrl &url);
+    int startPlaybackRequest(const QUrl &url, bool foreground);
+    void submitPlaybackJob(
+        const QUrl &url, int request_id, bool foreground,
+        const std::shared_ptr<PlaybackRequestState> &state);
+    void finishPlaybackRequest(
+        int request_id, const QUrl &url, const QUrl &source,
+        const std::shared_ptr<PlaybackRequestState> &state);
+    void cancelQueuedPlaybackRequests(const QUrl &keep_url);
 
     std::shared_ptr<GifStorage> storage;
     GifLibrary *library = nullptr;
     QUrl mutating_url;
     QThreadPool playback_pool;
-    QHash<QUrl, int> playback_pending;
+    QHash<QUrl, PlaybackRequestEntry> playback_pending;
     int playback_request_serial = 0;
 };
 
