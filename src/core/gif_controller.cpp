@@ -5,11 +5,57 @@
 #include "gif_storage_factory.h"
 
 #include <QDebug>
-#include <QFutureWatcher>
+#include <QMetaObject>
+#include <QRunnable>
 #include <QThread>
-#include <QtConcurrent/QtConcurrentRun>
 
+#include <functional>
 #include <utility>
+
+namespace {
+
+class PlaybackJob : public QRunnable
+{
+public:
+    PlaybackJob(std::shared_ptr<GifStorage> storage, QUrl url,
+                std::shared_ptr<PlaybackRequestState> state,
+                std::function<void(const QUrl &)> deliver_)
+        : storage(std::move(storage))
+        , url(std::move(url))
+        , state(std::move(state))
+        , deliver(std::move(deliver_))
+    {
+    }
+
+    void run() override
+    {
+#ifdef Q_OS_ANDROID
+        QThread::currentThread()->setPriority(QThread::LowPriority);
+#endif
+        int expected = PlaybackRequestState::Queued;
+        if (!state->phase.compare_exchange_strong(
+                expected, PlaybackRequestState::Running)) {
+            return;
+        }
+
+        const QUrl source = storage->playbackUrl(url);
+
+        expected = PlaybackRequestState::Running;
+        if (!state->phase.compare_exchange_strong(
+                expected, PlaybackRequestState::Finished)) {
+            return;
+        }
+        deliver(source);
+    }
+
+private:
+    std::shared_ptr<GifStorage> storage;
+    QUrl url;
+    std::shared_ptr<PlaybackRequestState> state;
+    std::function<void(const QUrl &)> deliver;
+};
+
+} // namespace
 
 GifController::GifController(ThumbnailProvider *provider, QObject *parent)
     : GifController(provider, createPlatformGifStorage(), parent)
@@ -42,6 +88,10 @@ GifController::GifController(ThumbnailProvider *provider,
 GifController::~GifController()
 {
     shutdown();
+    // Do not let a playback worker post or deliver through this instance while
+    // members are being destroyed.
+    playback_pool.clear();
+    playback_pool.waitForDone();
 }
 
 QAbstractItemModel *GifController::proxyModel() const
@@ -165,43 +215,118 @@ QUrl GifController::playbackUrl(const QUrl &fileUrl) const
     return storage ? storage->playbackUrl(fileUrl) : fileUrl;
 }
 
+void GifController::cancelQueuedPlaybackRequests(const QUrl &keep_url)
+{
+    for (auto it = playback_pending.begin(); it != playback_pending.end();) {
+        if (it.key() == keep_url) {
+            ++it;
+            continue;
+        }
+
+        const PlaybackRequestEntry &entry = it.value();
+        if (entry.state->phase.load() != PlaybackRequestState::Queued) {
+            ++it;
+            continue;
+        }
+
+        int expected = PlaybackRequestState::Queued;
+        if (entry.state->phase.compare_exchange_strong(
+                expected, PlaybackRequestState::Cancelled)) {
+            it = playback_pending.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 int GifController::preparePlayback(const QUrl &url)
 {
     if (!storage || url.isEmpty())
         return 0;
 
-    const auto pending_it = playback_pending.constFind(url);
-    if (pending_it != playback_pending.constEnd())
-        return pending_it.value();
+    // The viewer only displays one GIF at a time: drop older queued work so a
+    // swipe never waits behind stale prefetches.
+    cancelQueuedPlaybackRequests(url);
 
-    const int request_id = ++playback_request_serial;
-    playback_pending.insert(url, request_id);
-
-    auto *watcher = new QFutureWatcher<QUrl>(this);
-    connect(watcher, &QFutureWatcher<QUrl>::finished, this,
-            [this, watcher, url, request_id] {
-        const QUrl source = watcher->result();
-        watcher->deleteLater();
-
-        const auto it = playback_pending.constFind(url);
-        if (it != playback_pending.constEnd() && it.value() == request_id)
-            playback_pending.erase(it);
-
-        if (source == url && url.scheme() == QLatin1String("content")) {
-            qWarning() << "Could not prepare local playback copy for"
-                       << url.toString();
+    const auto found = playback_pending.find(url);
+    if (found != playback_pending.end()) {
+        PlaybackRequestEntry &entry = found.value();
+        if (entry.state->phase.load() == PlaybackRequestState::Queued) {
+            int expected = PlaybackRequestState::Queued;
+            if (entry.state->phase.compare_exchange_strong(
+                    expected, PlaybackRequestState::Cancelled)) {
+                auto state = std::make_shared<PlaybackRequestState>();
+                entry.state = state;
+                submitPlaybackJob(url, entry.id, true, state);
+            }
         }
-        emit playbackReady(request_id, url, source);
-    });
+        return entry.id;
+    }
 
-    const std::shared_ptr<GifStorage> storage_copy = storage;
-    watcher->setFuture(QtConcurrent::run(&playback_pool, [storage_copy, url] {
-#ifdef Q_OS_ANDROID
-        QThread::currentThread()->setPriority(QThread::LowPriority);
-#endif
-        return storage_copy->playbackUrl(url);
-    }));
+    return startPlaybackRequest(url, true);
+}
+
+int GifController::prefetchPlayback(const QUrl &url)
+{
+    if (!storage || url.isEmpty())
+        return 0;
+
+    const auto found = playback_pending.constFind(url);
+    if (found != playback_pending.constEnd())
+        return found.value().id;
+
+    return startPlaybackRequest(url, false);
+}
+
+int GifController::startPlaybackRequest(const QUrl &url, bool foreground)
+{
+    const int request_id = ++playback_request_serial;
+    auto state = std::make_shared<PlaybackRequestState>();
+
+    PlaybackRequestEntry entry;
+    entry.id = request_id;
+    entry.state = state;
+    playback_pending.insert(url, entry);
+
+    submitPlaybackJob(url, request_id, foreground, state);
     return request_id;
+}
+
+void GifController::submitPlaybackJob(
+    const QUrl &url, int request_id, bool foreground,
+    const std::shared_ptr<PlaybackRequestState> &state)
+{
+    const std::shared_ptr<GifStorage> storage_copy = storage;
+    auto *job = new PlaybackJob(
+        storage_copy, url, state,
+        [this, url, request_id, state](const QUrl &source) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, url, request_id, state, source] {
+                    finishPlaybackRequest(request_id, url, source, state);
+                },
+                Qt::QueuedConnection);
+        });
+
+    // Active GIF playback prep jumps ahead of queued neighbor prefetches.
+    playback_pool.start(job, foreground ? 1 : 0);
+}
+
+void GifController::finishPlaybackRequest(
+    int request_id, const QUrl &url, const QUrl &source,
+    const std::shared_ptr<PlaybackRequestState> &state)
+{
+    const auto found = playback_pending.find(url);
+    if (found == playback_pending.end() || found.value().id != request_id
+        || found.value().state != state) {
+        return;
+    }
+    playback_pending.erase(found);
+
+    if (source == url && url.scheme() == QLatin1String("content"))
+        qWarning() << "Could not prepare local playback copy for"
+                   << url.toString();
+    emit playbackReady(request_id, url, source);
 }
 
 void GifController::beginFileMutation(const QUrl &url)
