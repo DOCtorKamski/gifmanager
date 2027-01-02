@@ -3,6 +3,11 @@
 A cross-platform GIF manager built with **Qt 6** and **QML**. Browse a folder of GIFs as a thumbnail grid, search, open a full-size viewer, rename, delete, copy, and share GIFs — on desktop and Android.
 
 ## Screenshots
+<img width="682" height="748" alt="image" src="https://github.com/user-attachments/assets/50c10ad8-53bd-4b95-9cf9-f53b553c4f62" />
+
+<img width="477" height="558" alt="image" src="https://github.com/user-attachments/assets/9edd595d-593f-4126-9421-21b0bccdb106" />
+
+<img width="681" height="636" alt="image" src="https://github.com/user-attachments/assets/3d2c8d3e-4963-43b6-8275-67ab6d54ab5c" />
 
 
 
