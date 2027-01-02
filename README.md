@@ -81,4 +81,6 @@ The test suite covers the model, thumbnail loading and caching, threaded loading
 
 ## License
 
-No license file is included in this repository yet.
+This project is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later). See [LICENSE](LICENSE) for the full license text.
+
+Qt 6 is used under the GPLv3 open-source license option.
